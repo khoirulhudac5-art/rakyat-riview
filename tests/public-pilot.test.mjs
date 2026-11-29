@@ -17,4 +17,4 @@ test('package default closed, scope literal, claim pause preserves reads, rollba
  const s=pilotInstallSQL('a'.repeat(32));assert.match(s,/card_code IS DISTINCT FROM/);assert.match(s,/DEFAULT false/);assert.doesNotMatch(s,/GRANT EXECUTE/);assert.throws(()=>pilotInstallSQL('wrong'));
  assert.match(pilotAccessSQL('close-claim'),/claim_on=false/);assert.doesNotMatch(pilotAccessSQL('close-claim'),/owner_on=false/);assert.match(pilotRollbackSQL(),/Committed attempts/);assert.doesNotMatch(pilotRollbackSQL(),/DELETE FROM public/);
 });
-test('exact pilot rewrites precede untouched V1 generic route',()=>{const r=JSON.parse(fs.readFileSync('vercel.json')).rewrites;assert.equal(r[0].source,'/r/'+PILOT_CARD);assert.equal(r[2].source,'/r/:code');assert.equal(r[2].destination,'/r/001/index.html');});
+test('exact pilot rewrites precede the current generic QR route despite callback aliases',()=>{const r=JSON.parse(fs.readFileSync('vercel.json')).rewrites,pilot=r.findIndex(x=>x.source==='/r/'+PILOT_CARD),generic=r.findIndex(x=>x.source==='/r/:code');assert.ok(pilot>=0&&generic>pilot);assert.equal(r[generic].destination,'/api/card-redirect?code=:code');});

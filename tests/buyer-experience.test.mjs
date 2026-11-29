@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mapsInput,directReview,converter} from '../pembeli/maps.mjs';
 import {saveDraft,loadDraft,safeReturn} from '../pembeli/drafts.mjs';
-import convert from '../api/convert-review.js';
+import convert,{createReviewConverter} from '../api/convert-review.js';
 import google from '../api/buyer-google.js';
 import {createPreview} from '../scripts/preview-accounts.mjs';
 import {createHash} from 'node:crypto';
@@ -35,10 +35,10 @@ test('converter server short-circuits direct links, validates provider output an
     globalThis.fetch=async()=>{calls++;throw Error('no network');};
     let r=response();await convert({method:'POST',body:{maps_url:review}},r);assert.equal(r.code,200);assert.equal(calls,0);
     r=response();await convert({method:'POST',body:{maps_url:'https://google.evil.com/maps'}},r);assert.equal(r.code,400);assert.equal(calls,0);
-    for(const [ok,status,data,expected]of [[true,200,{review_url:review},200],[true,200,{review_url:'https://evil.example'},502],[false,429,{},429]]){
-      globalThis.fetch=async(url,opts)=>{assert.equal(url,'https://productmate.com/api/v1/google-review-link');assert.equal(opts.redirect,'error');return{ok,status,json:async()=>data};};r=response();await convert({method:'POST',body:{maps_url:'https://maps.app.goo.gl/fixture'}},r);assert.equal(r.code,expected);
+    for(const [data,expected]of [[{review_url:review},200],[{review_url:'https://evil.example'},503]]){
+      const handler=createReviewConverter({primary:async()=>{throw Error('unresolved');},fallback:async()=>data});r=response();await handler({method:'POST',body:{maps_url:'https://maps.app.goo.gl/fixture'}},r);assert.equal(r.code,expected);
     }
-    globalThis.fetch=async()=>{throw Error('timeout');};r=response();await convert({method:'POST',body:{maps_url:'https://maps.app.goo.gl/fixture'}},r);assert.equal(r.code,502);
+    const handler=createReviewConverter({primary:async()=>{throw Error('network');},fallback:async()=>{throw Object.assign(Error('timeout'),{code:'MAPS_TIMEOUT'});}});r=response();await handler({method:'POST',body:{maps_url:'https://maps.app.goo.gl/fixture'}},r);assert.equal(r.code,504);
   }finally{globalThis.fetch=previous;}
 });
 

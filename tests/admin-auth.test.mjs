@@ -8,7 +8,8 @@ import { sessionCookie, SESSION_SECONDS } from "../lib/admin-session.mjs";
 // Load Vercel ESM handlers without changing the repository's package/module setup.
 async function handler(name) {
   const source = (await readFile(new URL(`../api/${name}.js`, import.meta.url), "utf8"))
-    .replaceAll('"../lib/admin-session.mjs"', JSON.stringify(new URL("../lib/admin-session.mjs", import.meta.url).href));
+    .replaceAll('"../lib/admin-session.mjs"', JSON.stringify(new URL("../lib/admin-session.mjs", import.meta.url).href))
+    .replaceAll("'../lib/service-role-boundary.mjs'", JSON.stringify(new URL('../lib/service-role-boundary.mjs',import.meta.url).href));
   return (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
 }
 
@@ -94,7 +95,7 @@ test("admin authentication and protected handlers (mocked upstream only)", async
       assert.match(stored.p_activation_code_hash, /^[a-f0-9]{64}$/);
       assert.equal(stored.p_activation_code_hash, createHash("sha256").update(created.body.activation_code).digest("hex"));
       assert.deepEqual(Object.keys(created.body).sort(), ["activation_code", "card_code", "card_url", "success"]);
-      assert.equal(created.body.card_url, "https://rakyat-riview.vercel.app/r/999");
+      assert.equal(created.body.card_url, "/r/999");
       assert.ok(!JSON.stringify(stored).includes(created.body.activation_code));
     });
 

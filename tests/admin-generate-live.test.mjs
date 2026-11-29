@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID,randomBytes} from 'node:crypto';
-import {createLiveAdminGenerate,createLiveGenerateTransport} from '../lib/admin-generate-live.mjs';import {sessionCookie} from '../lib/admin-session.mjs';
+import {createLiveAdminGenerate,createLiveGenerateTransport} from '../lib/admin-generate-live.mjs';import {sessionCookie,requireAdminSession} from '../lib/admin-session.mjs';
 async function fixture(run){const saved={...process.env};try{Object.assign(process.env,{ADMIN_V2_READONLY_LOCAL:'true',ADMIN_V2_READ_CONTRACT_READY:'true',ADMIN_V2_READ_ORIGIN:'http://127.0.0.1:4194',ADMIN_GENERATE_LIVE_LOCAL:'true',ADMIN_GENERATE_DOMAIN_CONFIRMED:'false',SUPABASE_URL:'https://svuagnobufhfpgzmsyxx.supabase.co',SUPABASE_SECRET_KEY:'sb_secret_unit_server_only',ADMIN_PASSWORD:'strong-unit-Admin-password-123',ADMIN_SESSION_SECRET:randomBytes(40).toString('hex')});delete process.env.VERCEL;delete process.env.NODE_ENV;await run();}finally{for(const k of Object.keys(process.env))if(!(k in saved))delete process.env[k];Object.assign(process.env,saved);}}
 const req=(body,cookie=sessionCookie().split(';')[0])=>({method:'POST',headers:{host:'127.0.0.1:4194',origin:'http://127.0.0.1:4194','content-type':'application/json','x-admin-request':'1',cookie},body:{action:'create',...body}});
 async function call(h,q){const r={code:200,setHeader(){},status(n){this.code=n;return this;},json(d){this.data=d;return this;}};await h(q,r);return r;}
@@ -19,5 +19,7 @@ test('future single-card scope enforces UUID/quantity/CSRF and server actor; tra
 test('real POST transport uses fixed project/RPC, server-only key and no retries; no scope means no fetch',()=>fixture(async()=>{
  let n=0;const id=randomUUID(),args={p_request_id:id,p_quantity:1,p_actor:'admin:configured-owner'},fake=async(url,opts)=>{n++;assert.equal(url,'https://svuagnobufhfpgzmsyxx.supabase.co/rest/v1/rpc/admin_generate_v2_batch');assert.equal(opts.redirect,'error');assert.equal(opts.method,'POST');assert.equal(opts.headers.apikey,process.env.SUPABASE_SECRET_KEY);assert.equal(opts.headers.Authorization,undefined);throw Error('synthetic timeout after commit');};
  await assert.rejects(createLiveGenerateTransport({fetchImpl:fake})(args));assert.equal(n,0);
- await assert.rejects(createLiveGenerateTransport({approvedRequestId:id,fetchImpl:fake})(args));assert.equal(n,1);
+ await assert.rejects(createLiveGenerateTransport({approvedRequestId:id,fetchImpl:fake})(args));assert.equal(n,0);
+ const authorized=req({});assert.equal(requireAdminSession(authorized,{setHeader(){},status(){return this;},json(){}}),true);
+ await assert.rejects(createLiveGenerateTransport({approvedRequestId:id,fetchImpl:fake})(args,authorized));assert.equal(n,1);
 }));
