@@ -1,10 +1,14 @@
+# Local credentials; example templates remain reviewable in Source Control.
 .env
 .env.*
+!.env.example
 !.env.*.example
+
+# Local deployment artifacts, historical backups and development tooling.
 .staging/
 .backups/
 .local-tools/
 test-results/
 
 .vercel
-.env*
+node_modules/

@@ -1,0 +1,16 @@
+{
+  "name": "rakyat-review-v2",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "build": "node scripts/assemble-v2-scan-analytics-release.mjs",
+    "verify:release": "node scripts/verify-v2-release.mjs",
+    "candidate:plan": "node scripts/deploy-v2-scan-analytics-candidate.mjs"
+  },
+  "devDependencies": {
+    "@vercel/routing-utils": "6.6.1",
+    "es-module-lexer": "3.0.4",
+    "playwright": "1.64.1"
+  }
+}

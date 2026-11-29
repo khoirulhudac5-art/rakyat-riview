@@ -1,8 +1,10 @@
 // Product Admin V2. The local preview API owns fixtures and authorization;
 // this UI never treats browser storage or an interface flag as authority.
 import {normalizeDashboard} from '../pembeli/dashboard-data.mjs';
-import {generateQrPngBlob} from './qrcode.mjs';
-import {buildZip} from './zip.mjs';
+let qrModule,zipModule;
+const loadQr=()=>qrModule||(qrModule=import('./qrcode.mjs').catch(error=>{qrModule=null;throw error;}));
+const loadZip=()=>zipModule||(zipModule=import('./zip.mjs').catch(error=>{zipModule=null;throw error;}));
+const generateQrPngBlob=async(...args)=>(await loadQr()).generateQrPngBlob(...args);
 const app = document.getElementById('admin-app');
 const byId = id => document.getElementById(id);
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -35,7 +37,7 @@ const paths = {
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.card}</svg>`;
 const logo = '<img src="/assets/rakyat-review-logo.png" alt="" width="38" height="38"><span><strong>Rakyat Review</strong><small>Admin workspace</small></span>';
-const state = {mode:'unknown',cards:[],statistics:null,loaded:false,capabilities:{list:false,create:false,reset:false,audit:false,archive:false},view:'cards',query:'',archiveQuery:'',filter:'all',selected:null,resetCard:null,archiveTarget:null,busy:false,knownActivationLinks:new Map(),lastGeneratedBatch:null,reissueTarget:null};
+const state = {mode:'unknown',cards:[],statistics:null,loaded:false,capabilities:{list:false,create:false,reset:false,audit:false,archive:false},view:'cards',query:'',archiveQuery:'',filter:'all',selected:null,resetCard:null,archiveTarget:null,deleteTarget:null,busy:false,knownActivationLinks:new Map(),lastGeneratedBatch:null,reissueTarget:null};
 let noticeTimer;
 
 function notify(message, error=false) {
@@ -53,9 +55,9 @@ function acceptMetadata(data) {
   if(state.readOnly){state.capabilities.create=false;state.capabilities.reset=false;}
 }
 
-async function request(action, body) {
+async function request(action, body, query={}) {
   // A failed mutation is never automatically retried: reload authoritative state first.
-  const response=await fetch('/api/v2-admin?action='+encodeURIComponent(action),{
+  const response=await fetch('/api/v2-admin?'+new URLSearchParams({action,...query}),{
     method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',
     headers:body===undefined?{}:{'Content-Type':'application/json','X-Admin-Request':'1'},
     ...(body===undefined?{}:{body:JSON.stringify({action,...body})}),
@@ -84,17 +86,23 @@ function renderLogin(message='') {
 
 function renderShell() {
   app.setAttribute('aria-busy','false');
-  app.innerHTML=`<aside class="sidebar" id="admin-sidebar" aria-label="Navigasi Admin"><a class="brand" href="/admin-v2.html">${logo}</a><button class="icon-btn mobile-close" id="menu-close" aria-label="Tutup navigasi">${icon('close')}</button><p class="side-label">WORKSPACE</p><nav><button class="nav-item active" data-view="cards">${icon('grid')} Ringkasan & kartu</button><button class="nav-item" data-view="archive">${icon('archive')} Arsip <span class="nav-badge" id="archive-count" hidden>0</span></button><button class="nav-item" data-view="audit">${icon('history')} Riwayat aktivitas</button></nav><p class="side-label">${state.mode==='synthetic'?'PREVIEW PRODUK':'APLIKASI'}</p><a class="nav-item" href="/pembeli/dashboard.html">${icon('users')} Dashboard pembeli ${icon('external')}</a>${state.mode==='synthetic'?`<a class="nav-item" href="/preview-new-card">${icon('scan')} Coba scan kartu ${icon('external')}</a>`:''}<div class="sidebar-bottom"><div class="side-note"><div class="color-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p style="margin-top:12px">Satu kartu. Satu URL permanen.<br>QR dan NFC tetap terhubung.</p></div><button class="nav-item" id="admin-logout">${icon('logout')} Keluar Admin</button></div></aside><button class="backdrop" id="menu-backdrop" aria-label="Tutup navigasi" hidden></button><div class="layout"><header class="topbar"><button class="icon-btn menu-toggle" id="menu-open" aria-label="Buka navigasi" aria-expanded="false" aria-controls="admin-sidebar">${icon('menu')}</button><a class="brand" href="/admin-v2.html">${logo}</a><div class="top-context">Workspace <span style="margin:0 12px;color:#c6cfdd">/</span><strong id="breadcrumb">Ringkasan & kartu</strong></div><span class="tag ${state.mode==='synthetic'?'synthetic':''}">${state.mode==='synthetic'?'SIMULASI':'TERBATAS'}</span><div class="admin-identity"><span class="avatar">AD</span><span>Administrator</span></div></header><main class="content" id="main"><div id="page-error" class="inline-error" role="alert" hidden></div><section class="section" id="inventory-section"><div class="heading"><div><div class="eyebrow">RAKYAT REVIEW · ADMIN V2</div><h1>Setiap kartu, tertata.</h1><p>Siapkan inventaris dan kelola aktivasi, dari kartu pertama hingga ribuan usaha.</p></div><div class="heading-actions"><button class="btn" id="reload-cards">${icon('refresh')} Muat ulang</button><button class="btn primary" id="open-create" ${state.capabilities.create?'':'disabled'}>${icon('plus')} Buat kartu</button></div></div>${environment()}<div class="metrics" id="admin-metrics">${metricsMarkup()}</div><div class="overview"><section class="panel"><div class="panel-heading"><div><h2>Aktivitas kartu</h2><p>Scan dan pengalihan menuju tujuan review.</p></div>${icon('chart')}</div><div class="chart-content" id="admin-chart"><div class="no-chart">Memuat aktivitas…</div></div></section><section class="panel production-panel"><div class="panel-heading"><div><h2>Siap untuk setiap usaha</h2><p>Produksi dengan alur yang konsisten.</p></div>${icon('box')}</div><div class="production-box"><div class="production-mark">${icon('nfc')}<div><strong>Satu identitas. QR + NFC.</strong><small>Gunakan URL permanen yang sama pada kedua media.</small></div></div><p>Kartu baru langsung siap diklaim. Pemilik pertama dapat mengelola nama usaha dan tujuan review melalui akunnya.</p><button class="btn" id="production-export">${icon('download')} Ekspor data produksi</button></div></section></div><section class="panel" aria-labelledby="inventory-title"><div class="panel-heading inventory-heading"><div><h2 id="inventory-title">Inventaris kartu</h2><span class="count" id="inventory-count">0</span></div>${icon('card')}</div><div class="tools"><label class="search-wrap"><span class="sr-only" style="position:absolute;clip:rect(0,0,0,0)">Cari nama usaha, ID, atau pemilik kartu</span>${icon('search')}<input id="card-search" class="field" type="search" placeholder="Cari usaha, ID kartu, atau pemilik…" autocomplete="off"></label><select class="field" id="card-filter" aria-label="Filter status kartu"><option value="all">Semua status</option><option value="active">Sudah aktif</option><option value="ready">Siap diklaim</option></select><button class="btn" id="export-cards">${icon('download')} Ekspor CSV</button><button class="btn" id="download-qr-zip">${icon('download')} Download ZIP QR</button></div><div id="inventory-body" aria-live="polite"><div class="loading-row">Memuat kartu…<span class="skeleton"></span><span class="skeleton"></span></div></div><div class="table-footer"><span id="inventory-result">Memuat inventaris…</span><span>Identitas kartu dan URL permanen tetap dipertahankan.</span></div></section><div id="restricted-reset-host"></div><p class="integration-note">${icon('info')}<span>Scan adalah kunjungan ke URL kartu, bukan jumlah review. Jumlah dan riwayat Google Review belum tersedia karena belum ada integrasi resmi Google Business Profile yang terotorisasi.</span></p></section><section class="section" id="archive-section" hidden><div class="heading"><div><div class="eyebrow">WORKSPACE · ARSIP</div><h1>Arsip kartu.</h1><p>Kartu yang disembunyikan dari daftar utama. QR/NFC dan klaim kartu tetap berfungsi.</p></div><div class="heading-actions"><button class="btn" id="reload-archive">${icon('refresh')} Muat ulang</button></div></div>${environment()}<section class="panel" aria-labelledby="archive-title"><div class="panel-heading inventory-heading"><div><h2 id="archive-title">Kartu diarsipkan</h2><span class="count" id="archive-section-count">0</span></div>${icon('archive')}</div><div class="tools"><label class="search-wrap"><span class="sr-only" style="position:absolute;clip:rect(0,0,0,0)">Cari nama usaha atau kode kartu di arsip</span>${icon('search')}<input id="archive-search" class="field" type="search" placeholder="Cari nama usaha atau kode kartu di arsip…" autocomplete="off"></label></div><div id="archive-body" aria-live="polite"><div class="loading-row">Memuat arsip…<span class="skeleton"></span></div></div><div class="table-footer"><span id="archive-result">Memuat arsip…</span><span>Kartu yang dipulihkan akan kembali ke posisi semula berdasarkan tanggal pembuatan.</span></div></section></section><section class="section" id="audit-section" hidden><div class="heading"><div><div class="eyebrow">JEJAK OPERASIONAL</div><h1>Riwayat aktivitas.</h1><p>Perubahan inventaris dan Reset Aktivasi tercatat untuk ditinjau kembali.</p></div><button class="btn" id="reload-audit">${icon('refresh')} Muat ulang</button></div>${environment()}<section class="panel"><div class="panel-heading inventory-heading"><h2>Log aktivitas Admin</h2>${icon('shield')}</div><div id="audit-body" aria-live="polite"></div></section></section><footer class="page-foot"><span>Rakyat Review · Admin V2</span><span>${state.mode==='synthetic'?'Preview lokal · data sintetis':'Akses mengikuti izin server'}</span></footer></main></div>${dialogsMarkup()}`;
+  app.innerHTML=`<aside class="sidebar" id="admin-sidebar" aria-label="Navigasi Admin"><a class="brand" href="/admin-v2.html">${logo}</a><button class="icon-btn mobile-close" id="menu-close" aria-label="Tutup navigasi">${icon('close')}</button><p class="side-label">WORKSPACE</p><nav><button class="nav-item active" data-view="cards">${icon('grid')} Ringkasan & kartu</button><button class="nav-item" data-view="archive">${icon('archive')} Arsip <span class="nav-badge" id="archive-count" hidden>0</span></button><button class="nav-item" data-view="audit">${icon('history')} Riwayat aktivitas</button></nav><p class="side-label">${state.mode==='synthetic'?'PREVIEW PRODUK':'APLIKASI'}</p><a class="nav-item" href="/pembeli/dashboard.html">${icon('users')} Dashboard pembeli ${icon('external')}</a>${state.mode==='synthetic'?`<a class="nav-item" href="/preview-new-card">${icon('scan')} Coba scan kartu ${icon('external')}</a>`:''}<div class="sidebar-bottom"><div class="side-note"><div class="color-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p style="margin-top:12px">Satu kartu. Satu URL permanen.<br>QR dan NFC tetap terhubung.</p></div><button class="nav-item" id="admin-logout">${icon('logout')} Keluar Admin</button></div></aside><button class="backdrop" id="menu-backdrop" aria-label="Tutup navigasi" hidden></button><div class="layout"><header class="topbar"><button class="icon-btn menu-toggle" id="menu-open" aria-label="Buka navigasi" aria-expanded="false" aria-controls="admin-sidebar">${icon('menu')}</button><a class="brand" href="/admin-v2.html">${logo}</a><div class="top-context">Workspace <span style="margin:0 12px;color:#c6cfdd">/</span><strong id="breadcrumb">Ringkasan & kartu</strong></div><span class="tag ${state.mode==='synthetic'?'synthetic':''}">${state.mode==='synthetic'?'SIMULASI':'TERBATAS'}</span><div class="admin-identity"><span class="avatar">AD</span><span>Administrator</span></div></header><main class="content" id="main"><div id="page-error" class="inline-error" role="alert" hidden></div><section class="section" id="inventory-section"><div class="heading"><div><div class="eyebrow">RAKYAT REVIEW · ADMIN V2</div><h1>Setiap kartu, tertata.</h1><p>Siapkan inventaris dan kelola aktivasi, dari kartu pertama hingga ribuan usaha.</p></div><div class="heading-actions"><button class="btn" id="reload-cards">${icon('refresh')} Muat ulang</button><button class="btn primary" id="open-create" ${state.capabilities.create?'':'disabled'}>${icon('plus')} Buat kartu</button></div></div>${environment()}<div class="metrics" id="admin-metrics">${metricsMarkup()}</div><div class="overview"><section class="panel"><div class="panel-heading"><div><h2>Aktivitas kartu</h2><p>Scan dan pengalihan menuju tujuan review.</p></div>${icon('chart')}</div><div class="chart-content" id="admin-chart"><div class="no-chart">Memuat aktivitas…</div></div></section><section class="panel production-panel"><div class="panel-heading"><div><h2>Siap untuk setiap usaha</h2><p>Produksi dengan alur yang konsisten.</p></div>${icon('box')}</div><div class="production-box"><div class="production-mark">${icon('nfc')}<div><strong>Satu identitas. QR + NFC.</strong><small>Gunakan URL permanen yang sama pada kedua media.</small></div></div><p>Kartu baru langsung siap diklaim. Pemilik pertama dapat mengelola nama usaha dan tujuan review melalui akunnya.</p><button class="btn" id="production-export">${icon('download')} Ekspor data produksi</button></div></section></div><section class="panel" aria-labelledby="inventory-title"><div class="panel-heading inventory-heading"><div><h2 id="inventory-title">Inventaris kartu</h2><span class="count" id="inventory-count">0</span></div>${icon('card')}</div><div class="tools"><label class="search-wrap"><span class="sr-only" style="position:absolute;clip:rect(0,0,0,0)">Cari nama usaha, ID, atau pemilik kartu</span>${icon('search')}<input id="card-search" class="field" type="search" placeholder="Cari usaha, ID kartu, atau pemilik…" autocomplete="off"></label><select class="field" id="card-filter" aria-label="Filter status kartu"><option value="all">Semua status</option><option value="active">Sudah aktif</option><option value="ready">Siap diklaim</option></select><button class="btn" id="export-cards">${icon('download')} Ekspor CSV</button><button class="btn" id="download-qr-zip">${icon('download')} Download ZIP QR</button></div><div id="inventory-body" aria-live="polite"><div class="loading-row">Memuat kartu…<span class="skeleton"></span><span class="skeleton"></span></div></div><div class="table-footer"><span id="inventory-result">Memuat inventaris…</span><span>Identitas kartu dan URL permanen tetap dipertahankan.</span></div></section><div id="restricted-reset-host"></div><p class="integration-note">${icon('info')}<span>Scan adalah kunjungan ke URL kartu, bukan jumlah review. Jumlah dan riwayat Google Review belum tersedia karena belum ada integrasi resmi Google Business Profile yang terotorisasi.</span></p></section><section class="section" id="archive-section" hidden><div class="heading"><div><div class="eyebrow">WORKSPACE · ARSIP</div><h1>Arsip kartu.</h1><p>Kartu yang disembunyikan dari daftar utama. QR/NFC dan klaim kartu tetap berfungsi.</p></div><div class="heading-actions"><button class="btn" id="reload-archive">${icon('refresh')} Muat ulang</button></div></div>${environment()}<section class="panel" aria-labelledby="archive-title"><div class="panel-heading inventory-heading"><div><h2 id="archive-title">Kartu diarsipkan</h2><span class="count" id="archive-section-count">0</span></div>${icon('archive')}</div><div class="tools"><label class="search-wrap"><span class="sr-only" style="position:absolute;clip:rect(0,0,0,0)">Cari nama usaha atau kode kartu di arsip</span>${icon('search')}<input id="archive-search" class="field" type="search" placeholder="Cari nama usaha atau kode kartu di arsip…" autocomplete="off"></label></div><div id="archive-body" aria-live="polite"><div class="loading-row">Memuat arsip…<span class="skeleton"></span></div></div><div class="table-footer"><span id="archive-result">Memuat arsip…</span><span>Kartu yang dipulihkan akan kembali ke posisi semula berdasarkan tanggal pembuatan.</span></div></section></section><section class="section" id="audit-section" hidden><div class="heading"><div><div class="eyebrow">JEJAK OPERASIONAL</div><h1>Riwayat aktivitas.</h1><p>Perubahan inventaris dan Reset Aktivasi tercatat untuk ditinjau kembali.</p></div><button class="btn" id="reload-audit">${icon('refresh')} Muat ulang</button></div>${environment()}<section class="panel"><div class="panel-heading inventory-heading"><h2>Log aktivitas Admin</h2>${icon('shield')}</div><div id="audit-body" aria-live="polite"></div></section></section><footer class="page-foot"><span>Rakyat Review · Admin V2</span><span>${state.mode==='synthetic'?'Preview lokal · data sintetis':'Akses mengikuti izin server'}</span></footer></main></div>${dialogsMarkup()}${permanentDeleteDialogMarkup()}${buyerPasswordDialogMarkup()}`;
   app.addEventListener('click',handleClick);
   byId('card-search').addEventListener('input',event=>{state.query=event.target.value;renderInventory();});
   byId('card-filter').addEventListener('change',event=>{state.filter=event.target.value;renderInventory();});
   byId('archive-search').addEventListener('input',event=>{state.archiveQuery=event.target.value;renderArchive();});
   byId('admin-create-form').addEventListener('submit',createCards);
+  byId('buyer-password-form').addEventListener('submit',submitBuyerPassword);
+  byId('buyer-password-dialog').addEventListener('cancel',event=>{if(state.busy)event.preventDefault();});
+  byId('buyer-password-dialog').addEventListener('close',()=>{byId('buyer-password-form').reset();byId('buyer-password-message').textContent='';state.buyerResetTarget=null;});
   byId('admin-reset-form').addEventListener('submit',resetCard);
   byId('admin-archive-form').addEventListener('submit',confirmArchiveCard);
+  byId('admin-delete-form').addEventListener('submit',confirmPermanentDelete);
+  byId('delete-admin-password').addEventListener('input',validatePermanentDelete);
+  byId('delete-dialog').addEventListener('close',()=>{byId('delete-admin-password').value='';state.deleteTarget=null;byId('delete-error').hidden=true;byId('delete-status').textContent='';validatePermanentDelete();});
   for(const id of ['reset-confirmation','reset-reason','reset-ack'])byId(id).addEventListener('input',validateReset);
   if(byId('reissue-ack'))byId('reissue-ack').addEventListener('input',()=>{if(byId('reissue-submit'))byId('reissue-submit').disabled=!byId('reissue-ack').checked||state.busy;});
-  for(const id of ['create-dialog','detail-dialog','reset-dialog','batch-dialog','reissue-dialog','archive-dialog'])if(byId(id))byId(id).addEventListener('cancel',event=>{if(state.busy)event.preventDefault();});
+  for(const id of ['create-dialog','detail-dialog','reset-dialog','batch-dialog','reissue-dialog','archive-dialog','delete-dialog'])if(byId(id))byId(id).addEventListener('cancel',event=>{if(state.busy)event.preventDefault();});
 }
 
 function metricsMarkup() {
@@ -107,9 +115,10 @@ function metricsMarkup() {
 function safeUrl(value) {
   try{const url=new URL(value,location.origin);return !url.username&&!url.password&&(url.protocol==='https:'||(url.protocol==='http:'&&url.origin===location.origin&&['127.0.0.1','localhost'].includes(url.hostname)))?url.href:'';}catch{return '';}
 }
-const PRODUCTION_ORIGIN = 'https://rakyat-riview.vercel.app';
+const PRODUCTION_ORIGIN = 'https://rakyat.reviews';
+const CARD_LINK_ORIGIN = ['rakyat.reviews','rakyat-riview.vercel.app'].includes(location.hostname) ? PRODUCTION_ORIGIN : location.origin;
 function getProductionPermanentUrl(code){
-  return `${PRODUCTION_ORIGIN}/r/${encodeURIComponent(code)}`;
+  return `${CARD_LINK_ORIGIN}/r/${encodeURIComponent(code)}`;
 }
 
 function formatOrderNumber(num, isActive){
@@ -124,7 +133,7 @@ function formatOrderNumber(num, isActive){
 
 function permanentUrl(card){
   if(state.urlsAvailable===false||!card?.card_code)return '';
-  return `${location.origin}/r/${encodeURIComponent(card.card_code)}`;
+  return getProductionPermanentUrl(card.card_code);
 }
 
 function renderChart() {
@@ -141,15 +150,19 @@ function renderChart() {
   byId('admin-chart').innerHTML=`<div class="chart-totals"><div class="chart-total"><i></i>Scan kartu<strong>${number(stats.visits)}</strong></div><div class="chart-total green"><i></i>Redirect ke Google<strong>${number(stats.redirects)}</strong></div></div><svg class="chart" role="img" aria-label="Grafik ${number(stats.visits)} scan dan ${number(stats.redirects)} redirect. ${stats.synthetic?'Aktivitas lokal sintetis.':''}" viewBox="0 0 612 200">${graph}</svg><div class="chart-foot"><span>${stats.synthetic?'Aktivitas aktual pada URL kartu preview lokal.':'Aktivitas URL kartu yang dicatat sistem.'}</span><span>Scan ≠ review Google</span></div>`;
 }
 
+let inventoryVersion=0;const confirmedCreates=new Map();
 async function loadCards() {
+  const version=++inventoryVersion;
   byId('page-error').hidden=true;
   const reload=byId('reload-cards');reload.disabled=true;
   if(!state.capabilities.list){renderInventory();renderChart();renderRestrictedReset();reload.disabled=false;return false;}
   try{
     const data=await request('cards');
+    if(version!==inventoryVersion)return false;
     acceptMetadata(data);
     const normalized=normalizeDashboard(data,{simulation:state.mode==='synthetic'});
-    state.cards=normalized.cards;
+    for(const card of normalized.cards)confirmedCreates.delete(card.card_code);
+    state.cards=[...normalized.cards,...confirmedCreates.values()];
     state.cards.sort((a,b)=>{
       const tA=a.created_at?new Date(a.created_at).getTime():0;
       const tB=b.created_at?new Date(b.created_at).getTime():0;
@@ -168,7 +181,7 @@ async function loadCards() {
     renderRestrictedReset();
     return true;
   }
-  catch(error){state.cards=[];state.statistics=null;state.loaded=false;if(error.status===401){renderLogin('Sesi Admin berakhir. Silakan masuk kembali.');return false;}byId('admin-metrics').innerHTML=metricsMarkup();renderInventory();renderChart();byId('page-error').textContent=error.message;byId('page-error').hidden=false;byId('inventory-body').innerHTML=`<div class="empty">${icon('info')}<strong>Inventaris belum dapat dimuat</strong><p>${escapeHtml(error.message)}</p><button class="btn" id="retry-cards">Coba lagi</button></div>`;return false;}
+  catch(error){if(version!==inventoryVersion)return false;state.cards=[...confirmedCreates.values()];state.statistics=null;state.loaded=false;if(error.status===401){renderLogin('Sesi Admin berakhir. Silakan masuk kembali.');return false;}byId('admin-metrics').innerHTML=metricsMarkup();renderInventory();renderArchive();renderChart();byId('page-error').textContent=error.message;byId('page-error').hidden=false;byId('inventory-body').innerHTML=`<div class="empty">${icon('info')}<strong>Inventaris belum dapat dimuat</strong><p>${escapeHtml(error.message)}</p><button class="btn" id="retry-cards">Coba lagi</button></div>`;return false;}
   finally{if(byId('reload-cards'))byId('reload-cards').disabled=false;}
 }
 
@@ -184,12 +197,13 @@ function archivedCards() {
 
 function renderInventory() {
   const visibleCards=state.cards.filter(c=>!c.is_archived);
-  byId('inventory-count').textContent=number(visibleCards.length);
+  byId('inventory-count').textContent=state.loaded?number(visibleCards.length):'—';
   const totalArchived=state.cards.filter(c=>c.is_archived).length;
   const badge=byId('archive-count');
   if(badge){badge.textContent=number(totalArchived);badge.hidden=totalArchived===0;}
   for(const id of ['export-cards','production-export','download-qr-zip'])if(byId(id))byId(id).disabled=state.urlsAvailable===false||!state.capabilities.list||visibleCards.length===0;
   if(!state.capabilities.list){byId('inventory-body').innerHTML=`<div class="empty">${icon('shield')}<strong>Daftar inventaris belum tersedia</strong><p>Kontrak restricted saat ini tidak menyediakan daftar atau pembuatan kartu Admin.<br>Tidak ada RPC asli yang dibuka sebagai pengganti.</p></div>`;byId('inventory-result').textContent='Akses baca inventaris tidak tersedia.';return;}
+  if(!state.loaded){byId('inventory-body').innerHTML='<div class="empty">Inventaris belum dapat diverifikasi. Muat ulang sebelum melakukan perubahan.</div>';byId('inventory-result').textContent='Jumlah kartu belum dapat diverifikasi.';return;}
   const cards=filteredCards();
   byId('inventory-result').textContent=`Menampilkan ${number(cards.length)} dari ${number(visibleCards.length)} kartu`;
   if(!cards.length){byId('inventory-body').innerHTML=`<div class="empty">${icon('card')}<strong>${visibleCards.length?'Kartu tidak ditemukan':'Inventaris Anda siap dimulai'}</strong><p>${visibleCards.length?'Coba nama usaha, ID kartu, atau status yang lain.':'Buat kartu pertama. Setiap kartu akan langsung siap diklaim pembeli.'}</p>${visibleCards.length||!state.capabilities.create?'':'<button class="btn primary" id="empty-create">'+icon('plus')+' Buat kartu pertama</button>'}</div>`;return;}
@@ -199,6 +213,7 @@ function renderInventory() {
 function renderArchive() {
   const target=byId('archive-body');
   if(!target)return;
+  if(!state.loaded){target.innerHTML='<div class="empty">Arsip belum dapat diverifikasi. Muat ulang inventaris sebelum melakukan perubahan.</div>';byId('archive-section-count').textContent='—';byId('archive-result').textContent='Jumlah arsip belum dapat diverifikasi.';byId('archive-count').hidden=true;return;}
   const list=archivedCards();
   const totalArchived=state.cards.filter(c=>c.is_archived).length;
   if(byId('archive-section-count'))byId('archive-section-count').textContent=number(totalArchived);
@@ -209,7 +224,7 @@ function renderArchive() {
     target.innerHTML=`<div class="empty">${icon('archive')}<strong>${totalArchived?'Kartu tidak ditemukan di arsip':'Belum ada kartu diarsipkan'}</strong><p>${totalArchived?'Coba cari dengan nama usaha atau kode kartu yang lain.':'Kartu yang Anda arsipkan dari daftar utama akan muncul di sini dan dapat dipulihkan kapan saja.'}</p></div>`;
     return;
   }
-  target.innerHTML=`<table class="table"><thead><tr><th scope="col">Kartu & usaha</th><th scope="col">Status</th><th scope="col">Pemilik</th><th scope="col">Scan</th><th scope="col">Aksi</th></tr></thead><tbody>${list.map(card=>`<tr><td><div class="card-identity">${formatOrderNumber(card.sequence_no, card.active)}<span class="card-initial">${icon(card.active?'card':'nfc')}</span><div><strong>${escapeHtml(card.business_name||'Kartu siap diklaim')}</strong><small class="mono">${escapeHtml(card.card_code)}</small></div></div></td><td><span class="status ${card.active?'active':'ready'}">${activationStatus(card)}</span></td><td class="owner">${escapeHtml(card.owner_label||'Belum ada pemilik')}<small>${card.owner_label?'Terhubung ke akun pembeli':'Klaim pertama menjadi pemilik'}</small></td><td class="scan-count">${state.statistics?.available?number(card.visits):'—'}</td><td><div class="row-action" style="gap:6px;"><button class="btn primary" data-restore-card="${escapeHtml(card.card_code)}" aria-label="Pulihkan kartu ${escapeHtml(card.card_code)}">${icon('refresh')} Pulihkan</button><button class="btn" data-detail="${escapeHtml(card.card_code)}" aria-label="Detail kartu ${escapeHtml(card.card_code)}">Detail ${icon('arrow')}</button></div></td></tr>`).join('')}</tbody></table>`;
+  target.innerHTML=`<table class="table"><thead><tr><th scope="col">Kartu & usaha</th><th scope="col">Status</th><th scope="col">Pemilik</th><th scope="col">Scan</th><th scope="col">Aksi</th></tr></thead><tbody>${list.map(card=>`<tr><td><div class="card-identity">${formatOrderNumber(card.sequence_no, card.active)}<span class="card-initial">${icon(card.active?'card':'nfc')}</span><div><strong>${escapeHtml(card.business_name||'Kartu siap diklaim')}</strong><small class="mono">${escapeHtml(card.card_code)}</small></div></div></td><td><span class="status ${card.active?'active':'ready'}">${activationStatus(card)}</span></td><td class="owner">${escapeHtml(card.owner_label||'Belum ada pemilik')}<small>${card.owner_label?'Terhubung ke akun pembeli':'Klaim pertama menjadi pemilik'}</small></td><td class="scan-count">${state.statistics?.available?number(card.visits):'—'}</td><td><div class="row-action archive-actions"><button class="btn primary" data-restore-card="${escapeHtml(card.card_code)}" aria-label="Pulihkan kartu ${escapeHtml(card.card_code)}">${icon('refresh')} Pulihkan</button><button class="btn" data-detail="${escapeHtml(card.card_code)}" aria-label="Detail kartu ${escapeHtml(card.card_code)}">Detail ${icon('arrow')}</button>${state.capabilities.permanent_delete?`<button class="btn danger" data-delete-open="${escapeHtml(card.card_code)}">Hapus Permanen</button>`:'<span class="owner-status">Hapus Permanen belum diizinkan untuk sesi Admin ini.</span>'}</div></td></tr>`).join('')}</tbody></table>`;
 }
 
 function activationStatus(card){return card.active?'Sudah aktif':!state.readOnly||card.inventory_state==='ready'?'Siap diklaim':card.inventory_state==='draft'?'Belum siap':'Belum aktif';}
@@ -218,6 +233,33 @@ function renderRestrictedReset() {
   if(state.capabilities.list||!state.capabilities.reset){byId('restricted-reset-host').innerHTML='';return;}
   byId('restricted-reset-host').innerHTML=`<section class="panel manual-reset"><div class="panel-heading"><div><h2>Reset kartu pengujian terdaftar</h2><p>Hanya identitas dummy dan revision yang sudah diverifikasi operator.</p></div>${icon('shield')}</div><form id="manual-reset-form" class="dialog-body"><label for="manual-card">ID kartu dummy</label><input class="field" id="manual-card" required maxlength="100" autocomplete="off"><label for="manual-revision">Revision aktivasi saat ini</label><input class="field" id="manual-revision" type="number" min="0" step="1" required><p>Server tetap memeriksa sesi Admin, registry, masa berlaku, revision, dan status akses. Mode closed akan menolak operasi.</p><button class="btn" type="submit">Lanjut ke konfirmasi</button></form></section>`;
   byId('manual-reset-form').addEventListener('submit',event=>{event.preventDefault();const revision=Number(byId('manual-revision').value);if(!Number.isSafeInteger(revision)||revision<0)return;openReset({card_code:byId('manual-card').value.trim(),activation_revision:revision,active:true});});
+}
+
+
+function permanentDeleteDialogMarkup(){
+ return '<dialog id="delete-dialog" aria-labelledby="delete-title"><form id="admin-delete-form" autocomplete="off"><div class="dialog-head"><div><h2 id="delete-title">Hapus Kartu Permanen</h2><p id="delete-card-label" class="mono"></p></div><button class="icon-btn" type="button" data-close="delete-dialog" aria-label="Tutup">'+icon('close')+'</button></div><div class="dialog-body"><p id="delete-description" class="warning-box"></p><div id="delete-error" class="inline-error" role="alert" hidden></div><div class="form-group"><label for="delete-admin-password">Password Admin</label><input class="field" id="delete-admin-password" name="admin_verification_password" type="password" autocomplete="off" required maxlength="256"></div><p id="delete-status" role="status"></p></div><div class="dialog-foot"><button class="btn" type="button" data-close="delete-dialog">Batal</button><button class="btn danger" id="delete-submit" type="submit" disabled>Hapus Permanen</button></div></form></dialog>';
+}
+function validatePermanentDelete(){
+ const button=byId('delete-submit');if(button)button.disabled=state.busy||!state.deleteTarget||!byId('delete-admin-password').value.length;
+}
+function openPermanentDelete(code){
+ const card=state.cards.find(c=>c.card_code===code&&c.is_archived===true);
+ if(!card||state.busy||!state.capabilities.permanent_delete)return;
+ state.deleteTarget={code,requestId:crypto.randomUUID()};byId('delete-admin-password').value='';byId('delete-error').hidden=true;byId('delete-status').textContent='';
+ byId('delete-card-label').textContent=code;byId('delete-description').textContent='Kartu '+code+' akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.';
+ validatePermanentDelete();byId('delete-dialog').showModal();byId('delete-admin-password').focus();
+}
+async function confirmPermanentDelete(event){
+ event.preventDefault();if(state.busy||!state.deleteTarget||!byId('delete-admin-password').value.length)return;
+ const {code,requestId}=state.deleteTarget,password=byId('delete-admin-password').value;byId('delete-admin-password').value='';byId('delete-admin-password').disabled=true;byId('delete-error').hidden=true;byId('delete-status').textContent='Memverifikasi dan memproses penghapusan?';lockDialog('delete-dialog',true);
+ try{
+  const data=await request('delete-permanent',{card_code:code,confirm_card_code:code,request_id:requestId,password});
+  if(data.success!==true||data.deleted!==true||data.card_code!==code||data.request_id!==requestId)throw Error('Hasil penghapusan belum dapat diverifikasi. Muat ulang inventaris.');
+  byId('delete-dialog').close();
+  if(!await loadCards()){notify('Penghapusan dilaporkan server, tetapi inventaris belum dapat diverifikasi. Muat ulang; jangan mengulang otomatis.',true);return;}
+  notify('Kartu '+code+' berhasil dihapus permanen.');
+ }catch(error){if(byId('delete-error')){byId('delete-error').textContent=error.message||'Penghapusan gagal.';byId('delete-error').hidden=false;}if(byId('delete-status'))byId('delete-status').textContent='Penghapusan belum berhasil dikonfirmasi.';}
+ finally{if(byId('delete-dialog')){byId('delete-admin-password').value='';byId('delete-admin-password').disabled=false;lockDialog('delete-dialog',false);validatePermanentDelete();}}
 }
 
 function dialogsMarkup() {
@@ -238,9 +280,11 @@ function showDetail(code) {
       activationSection=`<div class="detail-url" style="background:#f9fbfd"><strong>LINK AKTIVASI RAHASIA</strong><small style="color:#5f6368;display:block;margin-top:4px">Link asli tersimpan pada CSV Privat saat batch dibuat. Jika link hilang sebelum kartu diserahkan ke pembeli, gunakan tombol di bawah.</small><div style="margin-top:8px"><button class="btn" id="open-reissue-dialog">${icon('refresh')} Terbitkan Ulang Link Aktivasi</button></div></div>`;
     }
   }
-  byId('detail-body').innerHTML=`<div class="detail-card"><div class="brand">${logo}</div>${icon('nfc')}<h3>${escapeHtml(card.business_name||'Siap untuk usaha berikutnya')}</h3><p class="mono">${escapeHtml(code)}</p><div class="color-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div><dl class="detail-grid"><div><dt>Status aktivasi</dt><dd><span class="status ${card.active?'active':'ready'}">${activationStatus(card)}</span></dd></div><div><dt>Pemilik akun</dt><dd>${escapeHtml(card.owner_label||'Belum ada pemilik')}</dd></div><div><dt>Dibuat</dt><dd>${escapeHtml(createdLabel)}</dd></div><div><dt>Revision aktivasi</dt><dd>${number(card.activation_revision)}</dd></div><div><dt>Scan kartu</dt><dd>${state.statistics?.available?number(card.visits):'Belum tersedia'}</dd></div><div><dt>Redirect ke Google</dt><dd>${state.statistics?.available?number(card.redirects):'Belum tersedia'}</dd></div></dl><div class="detail-url"><strong>URL PERMANEN · QR + NFC</strong>${cardUrl?`<a href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cardUrl)}</a>`:'URL belum tersedia'}</div>${activationSection}<div class="detail-actions"><button class="btn" id="copy-card-url">${icon('copy')} Salin URL</button><button class="btn" id="download-card-qr">${icon('download')} Download QR (PNG)</button><button class="btn" id="export-one-card">${icon('download')} Ekspor CSV Percetakan</button>${cardUrl?`<a class="btn" href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener noreferrer">${icon('external')} Coba scan</a>`:''}</div><p class="detail-review"><strong>TUJUAN GOOGLE REVIEW</strong>${reviewUrl?`<a href="${escapeHtml(reviewUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(reviewUrl)}</a>`:'Belum ditetapkan. Pembeli mengisi saat aktivasi.'}</p>${card.active&&state.capabilities.reset&&(!card.claim_mode||card.claim_mode==='google_first_claim')?'<div class="manual-reset"><button class="btn" id="open-reset">'+icon('reset')+' Reset Aktivasi</button><p class="help">Hanya lakukan setelah memeriksa permintaan yang sah.</p></div>':''}`;
+  byId('detail-body').innerHTML=`<div class="detail-card"><div class="brand">${logo}</div>${icon('nfc')}<h3>${escapeHtml(card.business_name||'Siap untuk usaha berikutnya')}</h3><p class="mono">${escapeHtml(code)}</p><div class="color-bar" aria-hidden="true"><i></i><i></i><i></i><i></i></div></div><dl class="detail-grid"><div><dt>Status aktivasi</dt><dd><span class="status ${card.active?'active':'ready'}">${activationStatus(card)}</span></dd></div><div><dt>Pemilik akun</dt><dd id="detail-owner">${card.owner_id?'Memuat akun?':'Belum ada pemilik'}</dd></div><div><dt>Dibuat</dt><dd>${escapeHtml(createdLabel)}</dd></div><div><dt>Revision aktivasi</dt><dd>${number(card.activation_revision)}</dd></div><div><dt>Scan kartu</dt><dd>${state.statistics?.available?number(card.visits):'Belum tersedia'}</dd></div><div><dt>Redirect ke Google</dt><dd>${state.statistics?.available?number(card.redirects):'Belum tersedia'}</dd></div></dl><div class="detail-url"><strong>URL PERMANEN · QR + NFC</strong>${cardUrl?`<a href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cardUrl)}</a>`:'URL belum tersedia'}</div>${activationSection}<div class="detail-actions"><button class="btn" id="copy-card-url">${icon('copy')} Salin URL</button><button class="btn" id="download-card-qr">${icon('download')} Download QR (PNG)</button><button class="btn" id="export-one-card">${icon('download')} Ekspor CSV Percetakan</button>${cardUrl?`<a class="btn" href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener noreferrer">${icon('external')} Coba scan</a>`:''}</div><p class="detail-review"><strong>TUJUAN GOOGLE REVIEW</strong>${reviewUrl?`<a href="${escapeHtml(reviewUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(reviewUrl)}</a>`:'Belum ditetapkan. Pembeli mengisi saat aktivasi.'}</p>${card.active&&state.capabilities.reset&&(!card.claim_mode||card.claim_mode==='google_first_claim')?'<div class="manual-reset"><button class="btn" id="open-reset">'+icon('reset')+' Reset Aktivasi</button><p class="help">Hanya lakukan setelah memeriksa permintaan yang sah.</p></div>':''}`;
   if(state.readOnly||state.urlsAvailable===false){byId('copy-card-url').disabled=!cardUrl;if(byId('download-card-qr'))byId('download-card-qr').disabled=!cardUrl;byId('export-one-card').disabled=!cardUrl;}
-  byId('detail-dialog').showModal();
+  state.detailOwner=null;byId('detail-dialog').showModal();
+  // Inventory is a snapshot; the existing card-bound RPC is authoritative.
+  loadDetailOwner(code);
 }
 
 function openReset(card) {
@@ -267,9 +311,9 @@ async function createCards(event) {
     try{pending=JSON.parse(sessionStorage.getItem('rr-admin-generate-pending-v1')||'null');if(pending&&pending.quantity!==quantity)throw Error('Selesaikan permintaan sebelumnya dengan jumlah '+pending.quantity+' kartu terlebih dahulu.');if(!pending)pending={quantity,request_id:crypto.randomUUID()};sessionStorage.setItem('rr-admin-generate-pending-v1',JSON.stringify(pending));}
     catch(error){byId('create-error').textContent=error.message||'ID permintaan tidak dapat disimpan. Tidak ada kartu dibuat.';byId('create-error').hidden=false;return;}
   }
-  lockDialog('create-dialog',true);byId('create-submit').textContent='Menyiapkan kartu…';byId('create-error').hidden=true;
-  try{const data=await request('create',{quantity,...(pending?{request_id:pending.request_id}:{})});if(data.success!==true||!Array.isArray(data.cards)||data.cards.length!==quantity)throw Error('Hasil pembuatan belum dapat dikonfirmasi.');if(pending)sessionStorage.removeItem('rr-admin-generate-pending-v1');byId('create-dialog').close();if(!state.knownActivationLinks)state.knownActivationLinks=new Map();if(Array.isArray(data.cards)){for(const c of data.cards)if(c.activation_url)state.knownActivationLinks.set(c.card_code,c.activation_url);state.lastGeneratedBatch=data.cards;if(typeof openBatchResult==='function')openBatchResult(data.cards);}const loaded=await loadCards();notify(loaded?`${number(data.cards.length)} kartu berhasil dibuat dan siap diklaim.`+(state.urlsAvailable===false?' Domain permanen belum dikonfirmasi; ekspor URL belum tersedia.':' URL QR dan NFC identik.'):'Kartu sudah dibuat, tetapi inventaris belum dapat dibaca ulang. Muat ulang inventaris; jangan ulangi pembuatan.',!loaded);}
-  catch(error){byId('create-error').textContent=error.message+' Muat ulang inventaris sebelum mengulangi pembuatan.';byId('create-error').hidden=false;}
+  ++inventoryVersion;lockDialog('create-dialog',true);byId('create-submit').textContent='Menyiapkan kartu…';byId('create-error').hidden=true;
+  try{const data=await request('create',{quantity,...(pending?{request_id:pending.request_id}:{})});if(data.success!==true||(pending&&data.batch_id!==pending.request_id)||!Array.isArray(data.cards)||data.cards.length!==quantity||new Set(data.cards.map(c=>c?.card_code)).size!==quantity||data.cards.some(c=>typeof c?.card_code!=='string'))throw Error('Hasil pembuatan belum dapat dikonfirmasi.');if(pending)sessionStorage.removeItem('rr-admin-generate-pending-v1');for(const c of data.cards){if(typeof c.card_code!=='string')throw Error('Kode kartu tidak valid.');confirmedCreates.set(c.card_code,{...c,active:c.active===true,is_archived:false});}state.cards=[...state.cards.filter(c=>!confirmedCreates.has(c.card_code)),...confirmedCreates.values()];renderInventory();byId('create-dialog').close();if(!state.knownActivationLinks)state.knownActivationLinks=new Map();if(Array.isArray(data.cards)){for(const c of data.cards)if(c.activation_url)state.knownActivationLinks.set(c.card_code,c.activation_url);state.lastGeneratedBatch=data.cards;if(data.recovered)notify('Batch dipulihkan. Gunakan CSV asli untuk kode aktivasi lama.',true);if(typeof openBatchResult==='function')openBatchResult(data.cards);}const loaded=await loadCards();notify(loaded?`${number(data.cards.length)} kartu berhasil dibuat dan siap diklaim.`+(state.urlsAvailable===false?' Domain permanen belum dikonfirmasi; ekspor URL belum tersedia.':' URL QR dan NFC identik.'):'Kartu sudah dibuat, tetapi inventaris belum dapat dibaca ulang. Muat ulang inventaris; jangan ulangi pembuatan.',!loaded);}
+  catch(error){if(pending&&error.data?.creation_state==='not_started'&&error.data.request_id===pending.request_id)sessionStorage.removeItem('rr-admin-generate-pending-v1');byId('create-error').textContent=error.message+' Muat ulang inventaris sebelum mengulangi pembuatan.';byId('create-error').hidden=false;}
   finally{if(byId('create-dialog')){lockDialog('create-dialog',false);byId('create-submit').innerHTML=icon('plus')+' Buat kartu';}}
 }
 
@@ -299,11 +343,8 @@ async function confirmArchiveCard(event) {
   try{
     const data=await request('archive',{card_code:code});
     if(data.success!==true)throw Error('Gagal mengarsipkan kartu.');
-    const card=state.cards.find(c=>c.card_code===code);
-    if(card)card.is_archived=true;
     byId('archive-dialog').close();
-    renderInventory();
-    renderArchive();
+    if(!await loadCards()){notify('Arsip tercatat, tetapi inventaris belum dapat diverifikasi. Muat ulang sebelum tindakan berikutnya.',true);return;}
     notify(`Kartu ${code} berhasil diarsipkan.`);
   }catch(error){
     notify(`Gagal mengarsipkan kartu: ${error.message||error}`,true);
@@ -321,10 +362,7 @@ async function restoreCard(code) {
     notify(`Memulihkan kartu ${code}…`);
     const data=await request('restore',{card_code:code});
     if(data.success!==true)throw Error('Gagal memulihkan kartu.');
-    const card=state.cards.find(c=>c.card_code===code);
-    if(card)card.is_archived=false;
-    renderInventory();
-    renderArchive();
+    if(!await loadCards()){notify('Pemulihan tercatat, tetapi inventaris belum dapat diverifikasi. Muat ulang sebelum tindakan berikutnya.',true);return;}
     notify(`Kartu ${code} berhasil dipulihkan ke daftar utama.`);
   }catch(error){
     notify(`Gagal memulihkan kartu: ${error.message||error}`,true);
@@ -375,7 +413,7 @@ async function downloadQrZip(cards) {
       files.push({name:`RAKYAT-REVIEW-${card.card_code}.png`,data:buffer});
     }
     if(!files.length)throw Error('Tidak ada URL permanen valid.');
-    const zipBytes=buildZip(files);
+    const zipBytes=(await loadZip()).buildZip(files);
     const zipBlob=new Blob([zipBytes],{type:'application/zip'});
     const zipUrl=URL.createObjectURL(zipBlob),anchor=document.createElement('a');
     anchor.href=zipUrl;anchor.download=`rakyat-review-qr-${new Date().toISOString().slice(0,10)}.zip`;
@@ -540,6 +578,7 @@ async function handleClick(event) {
     openArchiveConfirm(button.dataset.archiveOpen);
     return;
   }
+  if(button.dataset.deleteOpen){openPermanentDelete(button.dataset.deleteOpen);return;}
   if(button.dataset.restoreCard){
     await restoreCard(button.dataset.restoreCard);
     return;
@@ -547,6 +586,9 @@ async function handleClick(event) {
   if(button.dataset.view){state.view=button.dataset.view;for(const item of app.querySelectorAll('[data-view]'))item.classList.toggle('active',item.dataset.view===state.view);byId('inventory-section').hidden=state.view!=='cards';byId('archive-section').hidden=state.view!=='archive';byId('audit-section').hidden=state.view!=='audit';byId('breadcrumb').textContent=state.view==='cards'?'Ringkasan & kartu':state.view==='archive'?'Arsip kartu':'Riwayat aktivitas';toggleMenu(false);if(state.view==='archive')renderArchive();if(state.view==='audit')await loadAudit();return;}
   if(id==='menu-open'){toggleMenu(!byId('admin-sidebar').classList.contains('open'));return;}
   if(id==='menu-close'||id==='menu-backdrop'){toggleMenu(false);return;}
+  if(id==='retry-buyer-owner'){if(state.selected&&byId('detail-dialog')?.open)await loadDetailOwner(state.selected);return;}
+  if(id==='open-buyer-password'){if(!state.capabilities.buyer_password||!state.detailOwner||state.detailOwner.card_code!==state.selected)return;state.buyerResetTarget={...state.detailOwner};byId('buyer-password-username').textContent=state.detailOwner.username;byId('buyer-password-dialog').showModal();return;}
+  if(id==='buyer-password-cancel'){byId('buyer-password-dialog').close();return;}
   if(id==='reload-cards'||id==='retry-cards'||id==='reload-archive'){await loadCards();return;}
   if(id==='reload-audit'){await loadAudit();return;}
   if(id==='open-create'||id==='empty-create'){if(!state.capabilities.create)return;byId('create-error').hidden=true;byId('admin-create-form').reset();if(state.capabilities.idempotent_create){try{const pending=JSON.parse(sessionStorage.getItem('rr-admin-generate-pending-v1')||'null');if(pending)byId('create-quantity').value=pending.quantity;}catch{}}byId('create-dialog').showModal();return;}
@@ -563,7 +605,7 @@ async function handleClick(event) {
   if(id==='download-physical-batch-csv'){exportPhysicalProductionCsv(state.lastGeneratedBatch||[]);return;}
   if(id==='download-qr-zip'){await downloadQrZip(filteredCards());return;}
   if(id==='open-reset'){openReset(state.cards.find(card=>card.card_code===state.selected));return;}
-  if(id==='admin-logout'){button.disabled=true;try{await request('logout',{});state.cards=[];state.statistics=null;app.removeEventListener('click',handleClick);renderLogin();}catch(error){button.disabled=false;notify(error.message,true);}}
+  if(id==='admin-logout'){button.disabled=true;try{await request('logout',{});++inventoryVersion;confirmedCreates.clear();state.cards=[];state.statistics=null;app.removeEventListener('click',handleClick);renderLogin();}catch(error){button.disabled=false;notify(error.message,true);}}
 }
 
 document.addEventListener('click',event=>{
@@ -575,3 +617,35 @@ document.addEventListener('click',event=>{
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&byId('admin-sidebar'))toggleMenu(false);});
 try{const session=await request('session');acceptMetadata(session);if(session.authenticated===false)renderLogin();else{renderShell();await loadCards();}}
 catch(error){if(error.data)acceptMetadata(error.data);renderLogin(error.status===401?'':error.message);}
+
+
+async function loadDetailOwner(code){
+ if(state.selected!==code||!byId('detail-dialog')?.open)return;
+ state.detailOwner=null;
+ const card=state.cards.find(c=>c.card_code===code),knownOwner=card?.owner_id;
+ const ownerLabel=knownOwner?'<small class="owner-secondary">ID akun: '+escapeHtml(knownOwner)+'</small>':'';
+ const unavailable=(message,retry=true)=>{byId('detail-owner').innerHTML=ownerLabel+'<span class="owner-status" role="status">'+escapeHtml(message)+'</span>'+(retry?'<button class="btn owner-retry" id="retry-buyer-owner" type="button">Periksa Ulang</button>':'');};
+ byId('detail-owner').innerHTML=ownerLabel+'<span class="owner-status" role="status">Memeriksa akun pemilik…</span>';
+ try{
+  const data=await request('buyer-card-owner',undefined,{card_code:code});
+  if(state.selected!==code||!byId('detail-dialog').open)return;
+  if(data.available===false){unavailable('Kartu belum terhubung ke akun username aktif. Reset Password tidak tersedia.');return;}
+  if(data.available!==true||data.card_code!==code||typeof data.username!=='string'||!/^[a-z0-9_.-]{4,32}$/.test(data.username)||typeof data.owner_id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.owner_id)||typeof data.reset_context!=='string'||!data.reset_context)throw Error('Invalid owner response');
+  state.detailOwner=data;
+  byId('detail-owner').innerHTML='<strong>'+escapeHtml(data.username)+'</strong><small class="owner-secondary">'+escapeHtml(data.owner_id)+'</small>'+(state.capabilities.buyer_password?'<button class="btn buyer-password-reset" id="open-buyer-password" type="button"><span class="key-emoji" aria-hidden="true">😹🖕🏽</span> Reset Password</button>':'<span class="owner-status" role="status">Reset Password belum diizinkan oleh backend untuk sesi Admin ini.</span>');
+ }catch(error){if(state.selected===code&&byId('detail-dialog')?.open){const message=error.status===401?'Sesi Admin berakhir. Masuk kembali untuk memeriksa pemilik dan melakukan Reset Password.':error.status===403?'Akses pemeriksaan pemilik ditolak. Reset Password tidak dapat dilakukan.':'Akun pemilik belum dapat diverifikasi. Reset Password dinonaktifkan; periksa ulang koneksi atau layanan akun.';unavailable(message,error.status!==401);}}
+}
+function buyerPasswordDialogMarkup(){
+ return '<dialog class="dialog" id="buyer-password-dialog" aria-labelledby="buyer-password-title"><form id="buyer-password-form" class="dialog-body" autocomplete="off"><h2 id="buyer-password-title">Reset Password Pembeli</h2><label>Username pembeli</label><p id="buyer-password-username"></p><label for="buyer-password-new">Password baru</label><input class="field" id="buyer-password-new" type="password" required minlength="8" maxlength="256" autocomplete="new-password"><label for="buyer-password-admin">Password Admin</label><input class="field" id="buyer-password-admin" type="password" required maxlength="256" autocomplete="off"><p id="buyer-password-message" role="status" aria-live="polite"></p><div class="dialog-foot"><button type="button" class="btn" id="buyer-password-cancel">Batal</button><button type="submit" class="btn primary">Simpan Password</button></div></form></dialog>';
+}
+async function submitBuyerPassword(event){
+ event.preventDefault();if(state.busy||!state.buyerResetTarget)return;
+ const form=byId('buyer-password-form'),admin=byId('buyer-password-admin'),next=byId('buyer-password-new'),message=byId('buyer-password-message');if(!form.reportValidity())return;
+ const target=state.buyerResetTarget;state.busy=true;for(const b of form.querySelectorAll('button'))b.disabled=true;
+ try{
+  const data=await request('buyer-password-reset',{card_code:target.card_code,reset_context:target.reset_context,password:admin.value,new_password:next.value});
+  if(data.reset!==true||data.card_code!==target.card_code)throw Error('Reset belum dapat dikonfirmasi. Buka ulang Detail Kartu.');
+  message.textContent='Password berhasil direset. Sesi lama pembeli telah dicabut.';
+ }catch(error){message.textContent=error.message;}
+ finally{admin.value='';next.value='';state.busy=false;for(const b of form.querySelectorAll('button'))b.disabled=false;}
+}

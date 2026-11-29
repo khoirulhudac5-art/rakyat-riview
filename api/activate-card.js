@@ -1,5 +1,7 @@
 
+import {guardPublicServiceRequest} from '../lib/service-role-boundary.mjs';
 export default async function handler(req, res) {
+  if(!await guardPublicServiceRequest(req,res,'legacy-activate'))return;
   res.setHeader("Cache-Control", "no-store");
 
   if (req.method !== "POST") {

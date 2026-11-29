@@ -1,12 +1,17 @@
-import { BuyerError, config, guard, token, cookies, upstream, user, cardInput, isAllowedOrigin } from '../lib/buyer-service.mjs';
+import { BuyerError, config, guard, token, cookies, upstream, user, cardInput, isAllowedOrigin, isAllowedUsernameSource } from '../lib/buyer-service.mjs';
 import { directReview } from '../pembeli/maps.mjs';
+import { beginBuyerPkce, finishBuyerVerification, pkceCookie } from '../lib/buyer-verification.mjs';
 import restrictedBuyer from '../lib/restricted-app-adapter.mjs';
+import { handleUsernameBuyer } from '../lib/buyer-username.mjs';
 
 const PILOT_CARD = 'iKRb7_7PyK6kg4Ye7EqvOhYu';
 
 export default async function handler(req, res) {
   const selectedAction = req.method === 'GET' ? req.query?.action : req.body?.action;
   const cardCode = req.body?.card_code || req.query?.card_code;
+  if(process.env.BUYER_USERNAME_ENABLED==='true'&&(process.env.BUYER_PILOT_ENABLED==='true'||process.env.BUYER_RESTRICTED_APP==='true')){
+    res.setHeader('Cache-Control','no-store');return res.status(503).json({error:'Mode username tidak dapat digabung dengan mode pilot/restricted.'});
+  }
 
   if (process.env.BUYER_PILOT_ENABLED === 'true' && (cardCode === PILOT_CARD || (!cardCode && selectedAction === 'mode')) && !['session', 'refresh', 'signout'].includes(selectedAction)) {
     const { createPilotHandlers } = await import('../lib/public-pilot.mjs');
@@ -20,13 +25,17 @@ export default async function handler(req, res) {
   try {
     const cfg = config();
     guard(req, cfg);
+    if(process.env.BUYER_USERNAME_ENABLED==='true'&&req.method==='POST'){
+      if(!isAllowedUsernameSource(req,cfg))throw new BuyerError(403,'Origin akun username tidak diizinkan.');
+    }
     const reqOrigin = req.headers.origin || req.headers.referer;
     const effectiveOrigin = (reqOrigin && isAllowedOrigin(reqOrigin, cfg))
       ? (new URL(reqOrigin).origin)
       : cfg.origin;
     const action = req.method === 'GET' ? req.query?.action : req.body?.action;
     const body = req.body || {};
-    if (req.method === 'GET' && action === 'mode') return res.status(200).json({ mode: process.env.BUYER_RESTRICTED_APP === 'true' ? 'restricted' : 'supabase', ...(process.env.BUYER_RESTRICTED_APP === 'true' || process.env.BUYER_FIRST_CLAIM_ENABLED === 'true' ? { activation_flow: 'first_claim' } : {}) });
+    if (req.method === 'GET' && action === 'mode') return res.status(200).json({ mode: process.env.BUYER_RESTRICTED_APP === 'true' ? 'restricted' : 'supabase', ...(process.env.BUYER_USERNAME_ENABLED==='true'?{auth_method:'username'}:{}), ...(process.env.BUYER_RESTRICTED_APP === 'true' || process.env.BUYER_FIRST_CLAIM_ENABLED === 'true' ? { activation_flow: 'first_claim' } : {}) });
+    if (process.env.BUYER_USERNAME_ENABLED==='true'&&action!=='verify-card') return await handleUsernameBuyer(req,res,cfg);
     if (req.method === 'POST' && action === 'verify-card') {
       const code = typeof body.card_code === 'string' ? body.card_code.trim() : '';
       if (!/^[A-Za-z0-9_-]{1,30}$/.test(code)) {
@@ -61,7 +70,11 @@ export default async function handler(req, res) {
     if (req.method === 'POST' && ['signup', 'signin'].includes(action)) {
       if (typeof body.email !== 'string' || body.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email) ||
         typeof body.password !== 'string' || body.password.length > 256 || body.password.length < (action === 'signup' ? 8 : 1)) throw new BuyerError(400, 'Email atau password tidak valid. Password baru minimal 8 karakter.');
-      const redirectTarget = `${effectiveOrigin}/pembeli/auth-callback.html`;
+      // Email links use the configured stable origin, never an ephemeral preview.
+      const redirectTarget = `${cfg.origin}/pembeli/auth-callback`;
+      if (action === 'signup' && body.auth_flow !== undefined && !['implicit', 'pkce'].includes(body.auth_flow)) throw new BuyerError(400, 'Alur verifikasi tidak valid.');
+      if (action === 'signup' && body.auth_flow === 'pkce' && effectiveOrigin !== cfg.origin) throw new BuyerError(400, 'PKCE memerlukan origin pendaftaran yang sama dengan callback.');
+      const pkce = action === 'signup' && body.auth_flow === 'pkce' ? beginBuyerPkce(cfg) : null;
 
       let signupMeta = undefined;
       const effectiveCard = cardCode || body.card_code;
@@ -78,7 +91,7 @@ export default async function handler(req, res) {
       let data;
       try {
         const payload = action === 'signup'
-          ? { email: body.email.trim(), password: body.password, ...(signupMeta ? { data: signupMeta } : {}) }
+          ? { email: body.email.trim(), password: body.password, ...(signupMeta ? { data: signupMeta } : {}), ...(pkce ? { code_challenge: pkce.challenge, code_challenge_method: 's256' } : {}) }
           : { email: body.email.trim(), password: body.password };
         data = await upstream(cfg, action === 'signup' ? `/auth/v1/signup?redirect_to=${encodeURIComponent(redirectTarget)}` : '/auth/v1/token?grant_type=password',
           { method: 'POST', body: payload });
@@ -96,6 +109,7 @@ export default async function handler(req, res) {
       }
 
       if (data?.access_token) res.setHeader('Set-Cookie', cookies(data, cfg));
+      else if (pkce) res.setHeader('Set-Cookie', pkce.cookie);
       const userPayload = data?.user ? {
         id: data.user.id,
         email: data.user.email,
@@ -110,6 +124,11 @@ export default async function handler(req, res) {
         message: action === 'signup' ? 'Jika pendaftaran dapat diproses, periksa email untuk verifikasi lalu masuk.' : 'Berhasil masuk.'
       });
     }
+    if (req.method === 'POST' && action === 'complete-verification') {
+      const verified = await finishBuyerVerification(req, cfg, body);
+      res.setHeader('Set-Cookie', [...cookies(verified.data, cfg), pkceCookie(cfg)]);
+      return res.status(200).json({ success: true, user: verified.user });
+    }
     if (req.method === 'POST' && action === 'exchange-session') {
       const accessToken = typeof body.access_token === 'string' ? body.access_token.trim() : '';
       const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
@@ -121,7 +140,7 @@ export default async function handler(req, res) {
 
       // Verify token with Supabase GoTrue
       const userData = await upstream(cfg, '/auth/v1/user', { access: accessToken });
-      if (!userData?.id) {
+      if (!userData?.id || !userData.email_confirmed_at) {
         throw new BuyerError(401, 'Sesi verifikasi tidak valid.');
       }
 
@@ -137,6 +156,7 @@ export default async function handler(req, res) {
         user: {
           id: userData.id,
           email: userData.email,
+          email_verified: true,
           name: userData.user_metadata?.full_name || null,
           pending_activation: userData.user_metadata?.pending_activation || null
         }
@@ -213,6 +233,7 @@ export default async function handler(req, res) {
     if (req.method === 'POST' && action === 'first-claim') {
       if (process.env.BUYER_FIRST_CLAIM_ENABLED !== 'true') throw new BuyerError(503, 'Klaim kartu baru belum diaktifkan. Informasi Anda tetap tersimpan.');
       if (!session?.user?.id) throw new BuyerError(401, 'Sesi Anda telah berakhir. Silakan masuk kembali.');
+      if (session.user.email_verified !== true) throw new BuyerError(403, 'Verifikasi email Anda sebelum menghubungkan kartu.');
       const args = cardInput(body);
       if (!/^[A-Za-z0-9_-]{1,30}$/.test(body.card_code) || !directReview(body.review_url) || directReview(body.review_url) !== body.review_url) throw new BuyerError(400, 'Identitas kartu atau link review belum valid.');
 
@@ -294,6 +315,6 @@ export default async function handler(req, res) {
     }
     return res.status(400).json({ error: 'Aksi tidak dikenal.' });
   } catch (error) {
-    return res.status(error instanceof BuyerError ? error.status : 500).json({ error: error instanceof BuyerError ? error.message : 'Terjadi gangguan server.' });
+    return res.status(error instanceof BuyerError ? error.status : 500).json({ error: error instanceof BuyerError ? error.message : 'Terjadi gangguan server.', ...(process.env.BUYER_USERNAME_ENABLED==='true'&&error instanceof BuyerError&&error.status===401?{auth_method:'username',refreshable:false}:{}) });
   }
 }

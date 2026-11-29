@@ -208,8 +208,7 @@ async function createCard() {
 
       Link Kartu:<br>
       <span class="value">${escapeHtml(
-        data.card_url ||
-        (location.origin + "/r/" + encodeURIComponent(data.card_code || cardCode))
+        new URL('/r/' + encodeURIComponent(data.card_code || cardCode), location.origin).href
       )}</span>
     `;
 

@@ -1,12 +1,16 @@
 (() => {
   'use strict';
 
+  const dashboardUrl = 'https://rakyat.reviews/dashboard';
+
+  let dashboardVersion=0, analyticsVersion=0;
   let client = null;
   let accountUser = null;
   let cards = [];
-  let analytics = { total_cards: 0, total_scans: 0, scans_today: 0, chart_data: [] };
+  let analytics = { total_cards: 0, total_scans: null, scans_today: null, chart_data: [] };
   let analyticsPeriod = 7;
   let analyticsCardFilter = 'all';
+  let dailyReportPage = 0;
   let state = 'loading'; // 'loading' | 'ready' | 'empty' | 'error'
   let errorText = '';
   let needsLogin = false;
@@ -15,6 +19,7 @@
   let editingCard = null;
   let mapsWork = null;
   let resolvedReview = null;
+  let shellUserState = null;
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -34,6 +39,7 @@
     chevron: '<path d="m9 5 7 7-7 7"/>',
     lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
     copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2"/>',
     logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
     external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
@@ -49,16 +55,16 @@
   function renderShell() {
     const initials = (accountUser?.name || accountUser?.email || 'P').slice(0, 2).toUpperCase();
     const displayName = accountUser?.name || 'Pemilik Usaha';
-    const displayEmail = accountUser?.email || '';
+    const displayEmail = accountUser?.username || accountUser?.email || '';
 
     const existingNav = document.getElementById('navigation');
-    if (existingNav) {
+    if (existingNav && shellUserState === Boolean(accountUser)) {
       const avatarEl = existingNav.querySelector('.avatar-circle');
       if (avatarEl) avatarEl.textContent = initials;
       const userMetaEl = existingNav.querySelector('.user-meta strong');
       if (userMetaEl) userMetaEl.textContent = displayName;
       const emailEl = existingNav.querySelector('.user-meta small');
-      if (emailEl) emailEl.textContent = displayEmail || 'Akun Google Terhubung';
+      if (emailEl) emailEl.textContent = displayEmail || 'Akun Pembeli';
 
       const topAvatar = document.querySelector('.topbar .avatar-circle');
       if (topAvatar) topAvatar.textContent = initials;
@@ -67,6 +73,7 @@
       return;
     }
 
+    shellUserState = Boolean(accountUser);
     shell.innerHTML = `
       <aside class="sidebar" id="navigation" aria-label="Navigasi Utama">
         <a class="brand" href="dashboard.html">
@@ -78,7 +85,7 @@
           <span class="avatar-circle" aria-hidden="true">${esc(initials)}</span>
           <div class="user-meta">
             <strong>${esc(displayName)}</strong>
-            <small>${esc(displayEmail || 'Akun Google Terhubung')}</small>
+            <small>${esc(displayEmail || 'Akun Pembeli')}</small>
           </div>
         </div>
 
@@ -128,7 +135,7 @@
               <button class="btn text btn-pw-top" id="topbar-password" type="button" title="Atur Password Akun">
                 ${icon('lock')} <span class="logout-label">Password</span>
               </button>
-              <button class="btn text btn-logout-top" id="topbar-logout" type="button" title="Keluar dari akun">
+              <button class="btn text btn-logout-top" id="topbar-logout" type="button" title="Keluar dari akun" aria-label="Logout — Keluar Akun">
                 ${icon('logout')} <span class="logout-label">Keluar</span>
               </button>
             ` : ''}
@@ -219,7 +226,7 @@
     if (!Array.isArray(chartData) || chartData.length === 0) {
       return `
         <div class="chart-empty-state">
-          <p>Belum ada data scan untuk periode ini.</p>
+          <p>Rincian scan harian belum tersedia.</p>
         </div>
       `;
     }
@@ -269,7 +276,7 @@
       const barH = d.count > 0 ? Math.max((d.count / yMax) * plotH, 4) : 0;
       const y = padT + plotH - barH;
 
-      const isToday = d.date === todayWIB || (i === n - 1);
+      const isToday = d.date === todayWIB;
       const barColor = isToday ? '#ea4335' : '#3877db';
 
       let countLabel = '';
@@ -315,6 +322,8 @@
   }
 
   async function fetchAnalytics(days = analyticsPeriod, card = analyticsCardFilter) {
+    const version=++analyticsVersion;
+    dailyReportPage = 0;
     analyticsPeriod = days;
     analyticsCardFilter = card;
     const chartBox = document.getElementById('chart-container');
@@ -327,17 +336,20 @@
     try {
       if (client) {
         const stats = await client.requestBuyer('analytics', { days, card });
+        if(version!==analyticsVersion)return;
         if (stats && !stats.error) {
-          analytics = stats;
+          analytics = client.normalizeBuyerAnalytics(stats);
         }
       }
     } catch (e) {
+      if(version!==analyticsVersion)return;
       console.warn('Gagal memuat analitik:', e);
+      analytics={...analytics,total_scans:null,scans_today:null,chart_data:[]};
     }
     const totalScanEl = document.querySelector('.stat-blue .stat-value');
-    if (totalScanEl) totalScanEl.textContent = fmt(analytics.total_scans ?? 0);
+    if (totalScanEl) totalScanEl.textContent = analytics.total_scans==null?'—':fmt(analytics.total_scans);
     const todayScanEl = document.querySelector('.stat-red .stat-value');
-    if (todayScanEl) todayScanEl.textContent = fmt(analytics.scans_today ?? 0);
+    if (todayScanEl) todayScanEl.textContent = analytics.scans_today==null?'—':fmt(analytics.scans_today);
     const totalCardsEl = document.querySelector('.stat-yellow .stat-value');
     if (totalCardsEl) totalCardsEl.textContent = fmt(analyticsCardFilter === 'all' ? (analytics.total_cards ?? cards.length) : 1);
     const totalCardsCap = document.querySelector('.stat-yellow .stat-caption');
@@ -346,10 +358,20 @@
     if (chartBox) {
       chartBox.innerHTML = renderBarChart(analytics.chart_data, analyticsPeriod);
     }
+    const report=document.getElementById('daily-scan-report');if(report)report.innerHTML=renderDailyReport();
   }
 
   function changeAnalyticsPeriod(days) {
     return fetchAnalytics(days, analyticsCardFilter);
+  }
+
+  function renderDailyReport(){
+    const rows=analytics.chart_data||[];
+    if(!rows.length)return '<p class="subtitle">Rincian aktivitas harian belum tersedia dari layanan analitik.</p>';
+    const pages=Math.ceil(rows.length/7);
+    dailyReportPage=Math.min(dailyReportPage,pages-1);
+    const visible=[...rows].reverse().slice(dailyReportPage*7,(dailyReportPage+1)*7);
+    return `<div class="daily-report-scroll"><table class="daily-report-table"><caption>Aktivitas scan per hari (WIB)</caption><thead><tr><th scope="col">Tanggal</th><th scope="col">Scan</th></tr></thead><tbody>${visible.map(row=>`<tr><td>${esc(row.date)}</td><td>${fmt(row.count)}</td></tr>`).join('')}</tbody></table></div><nav class="daily-report-pagination" aria-label="Halaman aktivitas scan"><button class="btn secondary" type="button" data-report-page="-1" ${dailyReportPage===0?'disabled':''}>Sebelumnya</button><span role="status" aria-live="polite">${dailyReportPage+1} dari ${pages}</span><button class="btn secondary" type="button" data-report-page="1" ${dailyReportPage===pages-1?'disabled':''}>Berikutnya</button></nav>`;
   }
 
   function render() {
@@ -383,11 +405,8 @@
           <p>${esc(errorText || (needsLogin ? 'Sesi akun Anda telah berakhir atau belum aktif. Silakan masuk kembali untuk mengelola kartu Anda.' : 'Tidak dapat terhubung ke server. Silakan periksa koneksi internet Anda lalu coba lagi.'))}</p>
           <div class="action-row">
             ${needsLogin ? `
-              <button class="btn primary" id="btn-login-google" type="button">
-                ${icon('google')} Lanjutkan dengan Google
-              </button>
-              <a class="btn secondary" href="/pembeli/index.html" style="text-decoration:none;display:inline-flex;align-items:center;">
-                Masuk dengan Email
+              <a class="btn primary" id="buyer-username-login" href="/pembeli/" style="text-decoration:none;display:inline-flex;align-items:center;">
+                Masuk dengan Username
               </a>
             ` : `
               <button class="btn primary" id="btn-retry" type="button">
@@ -397,17 +416,6 @@
           </div>
         </div>
       `;
-      const btnLogin = document.getElementById('btn-login-google');
-      if (btnLogin) {
-        btnLogin.onclick = async () => {
-          try {
-            const { googleLogin } = await import('../pembeli/drafts.mjs');
-            await googleLogin(location.pathname + location.search);
-          } catch (e) {
-            alert('Gagal memulai login Google: ' + e.message);
-          }
-        };
-      }
       const btnRetry = document.getElementById('btn-retry');
       if (btnRetry) btnRetry.onclick = loadDashboard;
       return;
@@ -415,11 +423,11 @@
 
     if (state === 'empty' || cards.length === 0) {
       view.innerHTML = `
-        <div class="page-heading">
+        <div class="page-heading buyer-greeting">
           <div>
             <p class="eyebrow">SELAMAT DATANG DI RAKYAT REVIEW</p>
-            <h1>Halo, ${esc(accountUser?.name || 'Pemilik Usaha')}<span class="heading-dot">.</span></h1>
-            <p class="subtitle">Akun Google Anda telah terhubung. Saat ini belum ada kartu yang ditautkan ke akun ini.</p>
+            <h1>Halo ${esc(accountUser?.username || accountUser?.name || 'Pemilik Usaha')} <img class="greeting-shamrock" src="/assets/shamrock.svg" alt="Semanggi" width="32" height="32"></h1>
+            <p class="subtitle">Kelola kartu dan pantau aktivitas scan Anda.</p>
           </div>
         </div>
         <div class="panel empty-state">
@@ -439,24 +447,20 @@
     const withReview = cards.filter(c => c.review_url);
 
     view.innerHTML = `
-      <div class="page-heading">
+      <div class="page-heading buyer-greeting">
         <div>
           <p class="eyebrow">WORKSPACE KARTU DIGITAL</p>
-          <h1>Halo, ${esc(accountUser?.name || 'Pemilik Usaha')}<span class="heading-dot">.</span></h1>
-          <p class="subtitle">Kelola nama usaha, perbarui link Google Review, dan pantau pengalihan kartu NFC & QR Anda di satu tempat.</p>
-        </div>
-      </div>
-
-      <!-- Google Policy Notice Alert -->
-      <div class="google-alert-banner" role="note">
-        <div class="alert-icon">${icon('info')}</div>
-        <div class="alert-text">
-          <strong>Informasi Kebijakan Google Review:</strong>
-          <span>Jika saat link dibuka muncul pesan <em>"Kontribusi dinonaktifkan untuk tempat ini"</em>, hal tersebut merupakan pembatasan kebijakan Google Business Profile pada tempat tersebut, bukan kesalahan pengalihan kartu. Anda dapat mengubah link tujuan ke profil Google Review usaha yang aktif kapan saja.</span>
+          <h1>Halo ${esc(accountUser?.username || accountUser?.name || 'Pemilik Usaha')} <img class="greeting-shamrock" src="/assets/shamrock.svg" alt="Semanggi" width="32" height="32"></h1>
+          <p class="subtitle">Kelola kartu dan pantau aktivitas scan Anda.</p>
         </div>
       </div>
 
       <!-- Metric Summaries -->
+      <section class="dashboard-access" aria-label="Akses dashboard">
+        <div class="dashboard-access-heading"><span class="dashboard-link-icon">${icon('link')}</span><div><strong>Akses Dashboard Anda</strong><p>Simpan tautan ini untuk akses kembali kapan saja.</p></div></div>
+        <label class="dashboard-link-label" for="dashboard-access-link">LINK DASHBOARD</label>
+        <div class="dashboard-copy-row"><input id="dashboard-access-link" aria-label="Link Dashboard" readonly value="${esc(dashboardUrl)}"><button class="btn" id="copy-dashboard-link" type="button">${icon('copy')} Salin Link Dashboard</button></div>
+      </section>
       <section class="stats" aria-label="Ringkasan statistik pemindaian dan kartu">
         <!-- 1. Biru — Total Scan -->
         <article class="stat stat-blue">
@@ -465,7 +469,7 @@
             <span class="icon-box">${icon('wave')}</span>
           </div>
           <div class="metric-body">
-            <div class="stat-value">${fmt(analytics.total_scans ?? 0)}</div>
+            <div class="stat-value">${analytics.total_scans==null?'—':fmt(analytics.total_scans)}</div>
             <span class="stat-unit">Scan</span>
           </div>
           <div class="stat-caption">Total semua pemindaian kartu</div>
@@ -478,7 +482,7 @@
             <span class="icon-box">${icon('calendar')}</span>
           </div>
           <div class="metric-body">
-            <div class="stat-value">${fmt(analytics.scans_today ?? 0)}</div>
+            <div class="stat-value">${analytics.scans_today==null?'—':fmt(analytics.scans_today)}</div>
             <span class="stat-unit">Scan</span>
           </div>
           <div class="stat-caption">Pemindaian hari ini (WIB)</div>
@@ -528,6 +532,7 @@
         <div class="chart-wrapper" id="chart-container">
           ${renderBarChart(analytics.chart_data, analyticsPeriod)}
         </div>
+        <section id="daily-scan-report" class="daily-scan-report" aria-label="Laporan aktivitas scan">${renderDailyReport()}</section>
       </section>
 
       <!-- Cards Grid Section -->
@@ -535,7 +540,7 @@
         <div class="panel-head">
           <div>
             <h2 id="cards-title">Daftar Kartu Anda <span class="badge count-badge">${cards.length}</span></h2>
-            <p>Pilih kartu untuk mengubah nama usaha, menyalin URL permanen, atau menguji link review.</p>
+            <p>Link Google Review bisa kamu ubah kapan saja tanpa mengganti QR/NFC.</p>
           </div>
           <div class="head-actions">
             <a class="btn primary small" href="/pembeli/mulai.html">${icon('store')} + Kartu Baru</a>
@@ -558,6 +563,14 @@
       </section>
     `;
 
+    const dailyReport=document.getElementById('daily-scan-report');
+    if(dailyReport)dailyReport.onclick=e=>{
+      const button=e.target.closest('button[data-report-page]');
+      if(!button||button.disabled)return;
+      dailyReportPage+=Number(button.dataset.reportPage);
+      dailyReport.innerHTML=renderDailyReport();
+      dailyReport.querySelector(`button[data-report-page="${button.dataset.reportPage}"]`)?.focus();
+    };
     // Filter pills listeners
     view.querySelectorAll('.filter-pills .pill-btn').forEach(btn => {
       btn.onclick = () => {
@@ -591,6 +604,12 @@
       };
     }
 
+    const copyDashboard=document.getElementById('copy-dashboard-link');
+    if(copyDashboard)copyDashboard.onclick=async()=>{
+      const input=document.getElementById('dashboard-access-link');
+      try{await navigator.clipboard.writeText(input.value);showToast('Link dashboard berhasil disalin.');}
+      catch{input.focus();input.select();showToast('Salin link yang dipilih secara manual.');}
+    };
     renderCardsList();
   }
 
@@ -627,7 +646,7 @@
                   <span class="mono">${esc(card.card_code)}</span>
                 </div>
                 <div class="card-top-badges">
-                  <span class="card-scan-badge" title="Total pemindaian">${icon('chart')} <strong>${fmt(card.scan_count || 0)}</strong> scan</span>
+                  <span class="card-scan-badge" title="Total pemindaian">${icon('chart')} <strong>${card.scan_count==null?'—':fmt(card.scan_count)}</strong> scan</span>
                   <span class="badge ${card.active ? 'active' : 'pending'}">
                     ${card.active ? 'Aktif' : 'Belum Aktif'}
                   </span>
@@ -728,7 +747,8 @@
         <div class="modal-head">
           <div>
             <h2 id="pw-modal-title">Password Akun</h2>
-            <p>Akun <strong class="mono">${esc(accountUser?.email || '')}</strong></p>
+            <p>Akun <strong class="mono">${esc(accountUser?.username || accountUser?.email || '')}</strong></p>
+            ${accountUser?.authentication==='username'?'<div class="form-group"><label for="current-password-input">Password Saat Ini</label><input class="field-control" id="current-password-input" type="password" autocomplete="current-password" required></div>':''}
           </div>
           <button class="icon-btn-close" id="pw-modal-close" type="button" aria-label="Tutup modal">
             ${icon('close')}
@@ -818,8 +838,8 @@
       submitBtn.innerHTML = `${icon('refresh')} Menyimpan...`;
 
       try {
-        await client.requestBuyer('update-password', { password: pw });
-        succBox.textContent = 'Password berhasil disimpan! Anda kini dapat login menggunakan email & password atau Google.';
+        await client.requestBuyer('update-password', { password: pw,...(accountUser?.authentication==='username'?{current_password:document.getElementById('current-password-input').value}:{}) });
+        succBox.textContent = accountUser?.authentication==='username'?'Password diubah. Silakan masuk kembali menggunakan username Anda.':'Password berhasil disimpan! Anda kini dapat login menggunakan email & password atau Google.';
         succBox.hidden = false;
         showToast('Password akun berhasil diperbarui');
         setTimeout(() => close(), 1500);
@@ -877,14 +897,15 @@
               </div>
               <input class="field-control" id="edit-review-url" type="url" required maxlength="8192" value="${esc(card.review_url || '')}" placeholder="Tempel link Google Maps atau link Google Review">
               <small class="field-help" id="edit-conversion-hint">Tempel link Google Maps atau Google Review tempat usaha Anda.</small>
+              <button id="edit-conversion-retry" class="btn small" type="button" hidden>Coba Konversi Lagi</button>
             </div>
 
             <!-- Google Policy Notice Alert Inside Modal -->
             <div class="google-alert-banner small" role="note">
               <div class="alert-icon">${icon('info')}</div>
               <div class="alert-text">
-                <strong>Catatan Penting Google Review:</strong>
-                <span>Jika saat link dibuka muncul pesan <em>"Kontribusi dinonaktifkan untuk tempat ini"</em>, hal ini merupakan kebijakan Google Business Profile untuk lokasi usaha tersebut. Anda dapat mengganti link dengan lokasi ulasan Google yang aktif kapan saja.</span>
+                <strong>Informasi Kartu</strong>
+                <span>Pastikan link Google Review mengarah ke usaha Anda. Link dapat diperbarui kapan saja melalui menu Edit Kartu tanpa mengganti QR Code atau NFC.</span>
               </div>
             </div>
           </div>
@@ -915,13 +936,23 @@
     const hint = document.getElementById('edit-conversion-hint');
     const tryBtn = document.getElementById('btn-try-preview-link');
     const submitBtn = document.getElementById('modal-submit');
+    let saving=false;
+    let disposeInput = () => {};
+    const invalidate = () => { resolvedReview = null; submitBtn.disabled = true; };
+    urlInput.addEventListener('input', invalidate);
+    submitBtn.disabled = true;
 
-    import('../pembeli/maps.mjs').then(({ converter, resolveMaps }) => {
-      mapsWork = converter({
+    import('../pembeli/maps.mjs').then(({ converter, resolveMaps, bindMapsInput }) => {
+      if (!urlInput.isConnected) return;
+      const work = converter({
         resolve: resolveMaps,
         update(result) {
+          if (!urlInput.isConnected) return;
           resolvedReview = result.url;
-          submitBtn.disabled = (result.state !== 'ready');
+          document.getElementById('edit-conversion-retry').hidden = result.state !== 'error';
+          submitBtn.disabled = saving || (result.state !== 'ready');
+          urlInput.setAttribute('aria-busy',String(result.state==='loading'));
+          if(hint)hint.setAttribute('aria-live','polite');
           if (hint) hint.textContent = result.message || 'Tempel link Google Maps atau Google Review.';
           if (tryBtn) {
             tryBtn.hidden = !result.url;
@@ -929,8 +960,11 @@
           }
         }
       });
-      urlInput.addEventListener('input', () => mapsWork.input(urlInput.value));
-      if (urlInput.value.trim()) mapsWork.input(urlInput.value);
+      urlInput.removeEventListener('input', invalidate);
+      disposeInput = bindMapsInput(urlInput, work);
+      mapsWork = { dispose: () => disposeInput() };
+      document.getElementById('edit-conversion-retry').onclick = () => work.input(urlInput.value,{immediate:true});
+      if (urlInput.value.trim()) work.input(urlInput.value);
     }).catch(() => {
       if (hint) hint.textContent = 'Gunakan URL Google Review (https://search.google.com/local/writereview?placeid=...).';
     });
@@ -938,15 +972,14 @@
     // Form submit handler
     const form = document.getElementById('card-edit-form');
     form.onsubmit = async event => {
-      event.preventDefault();
+      event.preventDefault();if(saving)return;
       const errBox = document.getElementById('modal-error');
       const succBox = document.getElementById('modal-success');
       errBox.hidden = true;
       succBox.hidden = true;
 
       const newName = document.getElementById('edit-business-name').value.trim();
-      const rawUrl = urlInput.value.trim();
-      const finalUrl = resolvedReview || rawUrl;
+      const finalUrl = resolvedReview;
 
       if (!newName) {
         errBox.textContent = 'Nama usaha wajib diisi.';
@@ -959,6 +992,8 @@
         return;
       }
 
+      saving=true;++dashboardVersion;++analyticsVersion;
+      urlInput.disabled=true;document.getElementById('edit-business-name').disabled=true;
       submitBtn.disabled = true;
       submitBtn.textContent = 'Menyimpan...';
 
@@ -974,12 +1009,13 @@
         showToast('Kartu ' + card.card_code + ' berhasil diperbarui');
 
         // Refresh card in local state
-        card.business_name = newName;
-        card.review_url = finalUrl;
+        cards=cards.map(c=>c.card_code===card.card_code?{...c,business_name:newName,review_url:finalUrl}:c);
         renderCardsList();
 
-        setTimeout(() => close(), 1200);
+        setTimeout(() => {if(modalContainer.querySelector('#card-edit-form')===form)close();}, 1200);
       } catch (err) {
+        if(!form.isConnected)return;
+        saving=false;urlInput.disabled=false;document.getElementById('edit-business-name').disabled=false;
         errBox.textContent = 'Gagal menyimpan: ' + (err.message || 'Terjadi gangguan server.');
         errBox.hidden = false;
         submitBtn.disabled = false;
@@ -989,6 +1025,8 @@
   }
 
   async function loadDashboard() {
+    const version=++dashboardVersion;++analyticsVersion;
+    analytics={total_cards:0,total_scans:null,scans_today:null,chart_data:[]};
     state = 'loading';
     needsLogin = false;
     errorText = '';
@@ -1005,39 +1043,37 @@
         if (e.status === 401 || e.status === 403) throw e;
       }
 
+      if(version!==dashboardVersion)return;
       if (dash?.user) {
         accountUser = dash.user;
         cards = Array.isArray(dash.cards) ? dash.cards : [];
         if (dash.analytics && !dash.analytics.error) {
-          analytics = dash.analytics;
+          analytics = client.normalizeBuyerAnalytics(dash.analytics);
         }
       } else {
         // Fallback for individual queries
         const session = await client.requestBuyer('session');
+        if(version!==dashboardVersion)return;
         if (!session?.user?.id) {
           throw Object.assign(new Error('Sesi akun tidak ditemukan. Silakan login kembali.'), { status: 401 });
         }
         accountUser = session.user;
 
         const data = await client.requestBuyer('cards');
+        if(version!==dashboardVersion)return;
         if (!Array.isArray(data?.cards)) {
           throw new Error('Format data kartu dari server tidak valid.');
         }
         cards = data.cards;
 
-        if (cards.length > 0) {
-          try {
-            const stats = await client.requestBuyer('analytics', { days: analyticsPeriod, card: analyticsCardFilter });
-            if (stats && !stats.error) analytics = stats;
-          } catch (e) {
-            console.warn('Analytics deferred:', e);
-          }
-        }
       }
-
+      const coveredAnalytics=dash?.analytics&&!dash.analytics.error&&dash.analytics_scope?.days===analyticsPeriod&&dash.analytics_scope?.card===(analyticsCardFilter||'all');
+      if(cards.length&&!coveredAnalytics){try{const stats=await client.requestBuyer('analytics',{days:analyticsPeriod,card:analyticsCardFilter});if(version!==dashboardVersion)return;if(stats&&!stats.error)analytics=client.normalizeBuyerAnalytics(stats);}catch{if(version!==dashboardVersion)return;}}
+      if(version!==dashboardVersion)return;
       state = cards.length ? 'ready' : 'empty';
       render();
     } catch (err) {
+      if(version!==dashboardVersion)return;
       needsLogin = (err.status === 401 || err.status === 403);
       if (!navigator.onLine) {
         errorText = 'Koneksi internet Anda terputus. Pastikan perangkat Anda terhubung ke internet lalu coba lagi.';
@@ -1060,6 +1096,7 @@
     showToast('Koneksi internet terputus.');
   });
 
+  window.addEventListener('pageshow',event=>{if(event.persisted&&!editingCard)loadDashboard();});
   // Auto-init on load
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', loadDashboard);

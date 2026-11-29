@@ -8,6 +8,6 @@ export default async function handler(req,res){
  const {card_code,ready}=req.body||{};
  if(typeof card_code!=='string'||!/^[A-Za-z0-9_-]{24}$/.test(card_code)||typeof ready!=='boolean')return res.status(400).json({error:'ID kartu dan status kesiapan tidak valid.'});
  const actor='admin-session:'+createHash('sha256').update(req.headers.cookie||'').digest('hex').slice(0,24);
- try{const ok=await rpc('admin_set_v2_card_ready',{p_card_code:card_code,p_ready:ready,p_actor:actor});if(ok!==true)return res.status(409).json({error:'Status stok ditolak. Kartu mungkin sudah aktif, dimiliki, atau bukan kartu V2.'});return res.status(200).json({success:true});}
+ try{const ok=await rpc('admin_set_v2_card_ready',{p_card_code:card_code,p_ready:ready,p_actor:actor},req);if(ok!==true)return res.status(409).json({error:'Status stok ditolak. Kartu mungkin sudah aktif, dimiliki, atau bukan kartu V2.'});return res.status(200).json({success:true});}
  catch{return res.status(503).json({error:'Status stok belum dapat dikonfirmasi.'});}
 }

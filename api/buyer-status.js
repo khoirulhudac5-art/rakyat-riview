@@ -18,16 +18,27 @@ export default async function handler(req, res) {
       throw new BuyerError(400, 'Identitas kartu tidak valid.');
     }
     const cfg = config();
+    const v2Staging = process.env.RR_V2_STAGING === '1';
 
     // 1. Try V2 card status RPC
     const status = await upstream(cfg, '/rest/v1/rpc/buyer_v2_public_card_status', {
       method: 'POST',
       body: { p_card_code: code }
-    }).catch(() => null);
+    }).catch(error => {
+      // V2 staging requires this RPC. Preserve its failure instead of masking
+      // it as a missing card. Legacy environments retain their optional probe.
+      if (v2Staging) throw error;
+      return null;
+    });
+
+    if (v2Staging && status === null) {
+      return res.status(404).json({ error: 'Kartu tidak ditemukan' });
+    }
 
     if (status && status.code === code) {
       return res.status(200).json(status);
     }
+    if (v2Staging) throw new BuyerError(502, 'Respons status kartu tidak valid.');
 
     // 2. Legacy fallback
     if (process.env.BUYER_FIRST_CLAIM_ENABLED === 'true') {

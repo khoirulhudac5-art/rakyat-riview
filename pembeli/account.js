@@ -12,7 +12,7 @@
     } catch {}
     history.replaceState(null, '', location.pathname + location.search);
   }
-  let signup = false, cards = [], selectedCode = null, mock = false, statistics = null, productPreview = false, firstClaimFlow = false, realAuth = false, cardAccess = 'closed';
+  let signup = false, cards = [], selectedCode = null, mock = false, statistics = null, productPreview = false, firstClaimFlow = false, realAuth = false, cardAccess = 'closed',usernameAuth=false;
   const count = value => (typeof value==='number'||(typeof value==='string'&&/^\d+$/.test(value)))&&Number.isSafeInteger(Number(value))&&Number(value)>=0 ? Number(value).toLocaleString('id-ID') : '—';
   const svg = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${({card:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h3"/>',scan:'<path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4M7 12h10M9 9v6m6-6v6"/>',arrow:'<path d="M5 12h14m-5-5 5 5-5 5"/>',plus:'<path d="M12 5v14M5 12h14"/>',chart:'<path d="M4 4v16h16M8 15l4-5 4 2 4-6"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',external:'<path d="M14 3h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',edit:'<path d="m15 5 4 4M4 20l5-1L20 8a3 3 0 0 0-4-4L5 15z"/>'})[name] || ''}</svg>`;
   function statsFor(code) { return code ? statistics?.by_card?.[code] : statistics; }
@@ -36,7 +36,7 @@
     try { response = await fetch('/api/buyer' + (body ? '' : '?action=' + action), { method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', headers: body ? {'Content-Type':'application/json','X-Buyer-Request':'1'} : {}, ...(body ? {body:JSON.stringify({ ...body, action })} : {}) }); }
     catch { throw new Error('Koneksi terputus. Silakan coba lagi.'); }
     const data = await response.json().catch(() => ({}));
-    if (response.status === 401 && retry && (!body || ['activate','update','claim','first-claim'].includes(action))) {
+    if (response.status === 401 && data.refreshable !== false && !usernameAuth && retry && (!body || ['activate','update','claim','first-claim'].includes(action))) {
       try { await request('refresh', {}, false); }
       catch (error) { if ([400,401].includes(error.status)) error.status=401; throw error; }
       return request(action, body, false);
@@ -279,7 +279,7 @@
     if (signinForm) {
       signinForm.onsubmit = async ev => {
         ev.preventDefault();
-        const email = signinForm.email.value.trim();
+        const email = signinForm.elements[usernameAuth?'username':'email'].value.trim();
         const password = signinForm.password.value;
         const msg = document.getElementById('signin-msg');
         const submitBtn = document.getElementById('btn-submit-signin');
@@ -287,7 +287,7 @@
         submitBtn.textContent = 'Memproses...';
         msg.style.display = 'none';
         try {
-          const res = await request('signin', { email, password });
+          const res = await request('signin', { ...(usernameAuth?{username:email}:{email}), password });
           if (res.signed_in) {
             location.href = '/dashboard.html';
           } else {
@@ -311,7 +311,7 @@
     if (signupForm) {
       signupForm.onsubmit = async ev => {
         ev.preventDefault();
-        const email = signupForm.email.value.trim();
+        const email = signupForm.elements[usernameAuth?'username':'email'].value.trim();
         const password = signupForm.password.value;
         const confirm = signupForm.confirm.value;
         const msg = document.getElementById('signup-msg');
@@ -332,7 +332,7 @@
         submitBtn.textContent = 'Mendaftarkan...';
         msg.style.display = 'none';
         try {
-          const res = await request('signup', { email, password });
+          const res = await request('signup', { ...(usernameAuth?{username:email}:{email}), password });
           if (res.signed_in) {
             location.href = '/dashboard.html';
           } else {
@@ -534,10 +534,13 @@
   }
   async function boot() {
     try {
-      const mode=await request('mode',undefined,false);mock=mode.mode==='synthetic';productPreview=mock&&mode.product_preview===true;firstClaimFlow=mode.activation_flow==='first_claim'||mode.mode==='restricted';realAuth=mode.real_auth===true||mode.mode==='restricted';cardAccess=mode.card_access||'closed';
+      const mode=await request('mode',undefined,false);usernameAuth=mode.auth_method==='username';mock=mode.mode==='synthetic';productPreview=mock&&mode.product_preview===true;firstClaimFlow=mode.activation_flow==='first_claim'||mode.mode==='restricted';realAuth=mode.real_auth===true||mode.mode==='restricted';cardAccess=mode.card_access||'closed';
       if(realAuth){document.getElementById('mode-label').textContent='GOOGLE ASLI';document.getElementById('mode-note').innerHTML='<div class="notice">Google OAuth dan sesi menggunakan Supabase nyata. '+(cardAccess==='restricted'?'Akses kartu mengikuti akun, registry, kepemilikan, dan masa berlaku pengujian terbatas.':'Akses kartu V2 masih closed; tidak ada kartu atau akun demo pada mode ini.')+'</div>';}
       if(mock){document.getElementById('mode-label').textContent='SIMULASI LOKAL';document.getElementById('mode-note').innerHTML=`<div class="notice buyer-preview-note"><span class="simulation-tag">SIMULASI</span><span>Preview lokal dengan akun dan kartu sintetis. Tidak ada koneksi Supabase atau aktivasi kartu asli.${productPreview?' Scan dan redirect tercatat hanya di preview ini.':''}</span>${productPreview?'<a href="/preview-new-card">Coba scan kartu</a>':''}</div>`;}
-      if(page==='auth'){auth();return;}
+      if(page==='auth'){
+       if(usernameAuth){authMode='signin';const {usernameInputs}=await import('./username-ui.mjs');const observer=new MutationObserver(()=>{usernameInputs(content);});observer.observe(content,{childList:true});auth();usernameInputs(content);}
+       else auth();return;
+      }
       const session=await request('session');
       document.getElementById('logout').hidden=false;
       document.getElementById('logout').onclick=async()=>{try{await request('signout',{});location.href='index.html';}catch(error){content.innerHTML=`<p class="message error">${esc(error.message)}</p><a href="index.html">Kembali ke login</a>`;}};

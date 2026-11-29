@@ -5,7 +5,11 @@ import {requireAdminSession} from '../lib/admin-session.mjs';
 import {config} from '../lib/buyer-service.mjs';
 import {restrictedAdminReset,restrictedAdminUnsupported} from '../lib/restricted-app-adapter.mjs';
 import adminReadonly from '../lib/admin-readonly.mjs';
+import productionAdmin from '../lib/admin-production.mjs';
 export default async function handler(req,res){
+  // Production must use the same guarded facade as the dedicated endpoint.
+  // Local restricted tooling remains available only outside production.
+  if(process.env.NODE_ENV==='production'||process.env.VERCEL||process.env.ADMIN_V2_PRODUCTION_ENABLED==='true'||process.env.ADMIN_V2_READONLY_PRODUCTION==='true')return productionAdmin(req,res);
   if(process.env.ADMIN_V2_READONLY_LOCAL==='true')return adminReadonly(req,res);
   res.setHeader('Cache-Control','no-store');
   const metadata={mode:'restricted',capabilities:{list:false,create:false,reset:process.env.ADMIN_V2_RESET_ENABLED==='true'&&process.env.RR_TEST_APP_WRITES==='true',audit:false}};

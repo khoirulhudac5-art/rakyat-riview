@@ -1,0 +1,10 @@
+# Keep verified release source bytes stable across Windows and Unix checkouts.
+# The production source contains both LF and CRLF; do not normalize either.
+*.html -text
+*.js -text
+*.mjs -text
+*.css -text
+*.svg -text
+package.json -text
+package-lock.json -text
+vercel.json -text

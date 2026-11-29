@@ -1,6 +1,25 @@
 {
   "cleanUrls": true,
+  "regions": ["sin1"],
+  "redirects": [
+    {
+      "source": "/:path(.*)",
+      "has": [{ "type": "host", "value": "rakyat-riview.vercel.app" }],
+      "destination": "https://rakyat.reviews/:path",
+      "statusCode": 302
+    },
+    { "source": "/pembeli", "destination": "/pembeli/", "permanent": false }
+  ],
   "headers": [
+    {
+      "source": "/admin-v2",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Cache-Control", "value": "no-store" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" }
+      ]
+    },
     {
       "source": "/assets/(.*)",
       "headers": [
@@ -11,7 +30,7 @@
       ]
     },
     {
-      "source": "/pembeli/(.*\\.(?:css|js|png|svg|ico|woff2))",
+      "source": "/pembeli/(.*\\.(?:css|js|mjs|png|svg|ico|woff2))",
       "headers": [
         {
           "key": "Cache-Control",
@@ -22,24 +41,16 @@
   ],
   "rewrites": [
     {
-      "source": "/pembeli/auth-callback",
-      "destination": "/pembeli/auth-callback.html"
-    },
-    {
       "source": "/pembeli/auth-callback/",
-      "destination": "/pembeli/auth-callback.html"
-    },
-    {
-      "source": "/auth-callback.html",
-      "destination": "/pembeli/auth-callback.html"
+      "destination": "/pembeli/auth-callback"
     },
     {
       "source": "/auth-callback",
-      "destination": "/pembeli/auth-callback.html"
+      "destination": "/pembeli/auth-callback"
     },
     {
       "source": "/auth-callback/",
-      "destination": "/pembeli/auth-callback.html"
+      "destination": "/pembeli/auth-callback"
     },
     {
       "source": "/r/iKRb7_7PyK6kg4Ye7EqvOhYu",

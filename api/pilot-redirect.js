@@ -1,11 +1,18 @@
 import crypto from 'node:crypto';
-import { createPilotHandlers, serverRedirect } from '../lib/public-pilot.mjs';
+import { createPilotHandlers, serverRedirect, PILOT_CARD } from '../lib/public-pilot.mjs';
+import cardRedirect from './card-redirect.js';
 import { config, upstream } from '../lib/buyer-service.mjs';
+import {guardPublicServiceRequest} from '../lib/service-role-boundary.mjs';
 
 const handlers = createPilotHandlers({ redirectRPC: serverRedirect });
 const BOT_REGEX = /bot|crawl|spider|slurp|facebookexternalhit|whatsapp|telegrambot|twitterbot|pinterest|slackbot|discordbot|applebot|bingbot|googlebot|yandex|duckduckbot|baiduspider|headless|phantom|preview|curl|wget|python|postman/i;
 
 export default async function handler(req, res) {
+  if(!await guardPublicServiceRequest(req,res,'pilot-scan'))return;
+  if (process.env.BUYER_USERNAME_ENABLED === 'true') {
+    if (req.query?.code !== PILOT_CARD) return res.status(404).json({ error: 'Kartu tidak ditemukan.' });
+    return cardRedirect(req, res);
+  }
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   res.setHeader('Pragma', 'no-cache');
   if (process.env.BUYER_PILOT_ENABLED !== 'true') return res.status(503).json({ error: 'Pilot belum dibuka.' });

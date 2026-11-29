@@ -13,19 +13,40 @@ export function directReview(value){
   }catch{return null;}
 }
 export function converter({resolve,update,delay=650,schedule=setTimeout,cancel=clearTimeout}){
-  let version=0,timer,controller;
+  let version=0,timer,controller,lastValue,lastState;
+  const publish=result=>{lastState=result.state;update(result);};
   return {
-    input(raw){const current=++version;cancel(timer);controller?.abort();const value=raw.trim();update({state:'idle',url:null});if(!value)return;
-      if(!mapsInput(value)){update({state:'error',url:null,message:'Gunakan link Bagikan dari Google Maps atau link Google Review HTTPS.'});return;}
+    input(raw,{immediate=false}={}){const value=raw.trim();if(value===lastValue&&lastState!=='error')return;lastValue=value;const current=++version;cancel(timer);controller?.abort();publish({state:'idle',url:null});if(!value)return;
+      if(!mapsInput(value)){publish({state:'error',url:null,message:'Gunakan link Bagikan dari Google Maps atau link Google Review HTTPS.'});return;}
       const direct=directReview(value);
-      if(direct){update({state:'ready',url:direct,verification:'user_provided',message:'Link Google Review langsung siap. Tidak memerlukan layanan konversi; coba link untuk memeriksa lokasi usaha.'});return;}
-      update({state:'loading',url:null,message:'Menyiapkan link review…'});
-      timer=schedule(async()=>{controller=new AbortController();try{const result=await resolve(value,controller.signal);if(current!==version)return;const url=directReview(result.review_url);if(!url)throw Error('Hasil konversi belum valid.');update({state:'ready',url,message:result.verification==='not_verified'?'Link review siap. Lokasi belum diverifikasi otomatis; coba link dan pastikan usaha yang terbuka benar.':'Link review siap. Coba link dan pastikan lokasi usaha benar.'});}catch(e){if(current===version)update({state:'error',url:null,code:e.code||null,message:e.message||'Link belum dapat diproses. Coba link Bagikan Google Maps yang lain.'});}},delay);
-    },dispose(){version++;cancel(timer);controller?.abort();}
+      if(direct){publish({state:'ready',url:direct,verification:'user_provided',message:'Link Google Review langsung siap. Tidak memerlukan layanan konversi; coba link untuk memeriksa lokasi usaha.'});return;}
+      publish({state:'loading',url:null,message:'Menyiapkan link review…'});
+      timer=schedule(async()=>{if(current!==version)return;controller=new AbortController();try{const result=await resolve(value,controller.signal);if(current!==version)return;const url=directReview(result.review_url);if(!url)throw Error('Hasil konversi belum valid.');publish({state:'ready',url,message:result.verification==='not_verified'?'Link review siap. Lokasi belum diverifikasi otomatis; coba link dan pastikan usaha yang terbuka benar.':'Link review siap. Coba link dan pastikan lokasi usaha benar.'});}catch(e){if(current===version)publish({state:'error',url:null,code:e.code||null,message:e.message||'Link belum dapat diproses. Coba link Bagikan Google Maps yang lain.'});}},immediate?0:delay);
+    },dispose(){version++;cancel(timer);controller?.abort();lastValue=undefined;}
   };
 }
 export async function resolveMaps(value,signal){
-  let r;try{r=await fetch('/api/convert-review',{method:'POST',headers:{'Content-Type':'application/json','X-Buyer-Request':'1'},body:JSON.stringify({maps_url:value}),signal:AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(20000)])});}
-  catch(e){if(e.name==='TimeoutError')throw Error('Konversi terlalu lama. Coba lagi sebentar.');if(e.name==='AbortError')throw e;throw Error('Tidak dapat menghubungi server preview. Periksa apakah server masih berjalan.');}
-  const data=await r.json().catch(()=>({}));if(!r.ok){const error=Error(data.error||'Konversi gagal. Salin ulang link dari tombol Bagikan di Google Maps.');error.code=data.code;throw error;}return data;
+  const controller=new AbortController();
+  const abort=()=>controller.abort(signal.reason);
+  if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
+  let timedOut=false;
+  const timeout=setTimeout(()=>{timedOut=true;controller.abort();},20000);
+  let r;try{r=await fetch('/api/convert-review',{method:'POST',headers:{'Content-Type':'application/json','X-Buyer-Request':'1'},body:JSON.stringify({maps_url:value}),signal:controller.signal});
+    const data=await r.json().catch(()=>({}));if(!r.ok){const error=Error(data.error||'Konversi gagal. Coba lagi dengan link yang sama.');error.code=data.code;throw error;}return data;
+  }
+  catch(e){if(timedOut)throw Error('Konversi terlalu lama. Coba lagi sebentar.');if(e.name==='AbortError'||r)throw e;throw Error('Tidak dapat menghubungi server. Periksa koneksi lalu coba lagi.');}
+  finally{clearTimeout(timeout);signal?.removeEventListener('abort',abort);}
+}
+
+export function bindMapsInput(input,work,onInput=()=>{}){
+  let pasteTimer,lastValue;
+  const process=()=>{const value=input.value.trim();if(value===lastValue)return;lastValue=value;onInput();work.input(input.value);};
+  // The paste default action runs after its event; input usually handles it
+  // first, and converter deduplication prevents a second request.
+  const paste=()=>{clearTimeout(pasteTimer);pasteTimer=setTimeout(process,0);};
+  input.addEventListener('input',process);
+  input.addEventListener('change',process);
+  input.addEventListener('paste',paste);
+  process();
+  return ()=>{clearTimeout(pasteTimer);input.removeEventListener('input',process);input.removeEventListener('change',process);input.removeEventListener('paste',paste);work.dispose();};
 }

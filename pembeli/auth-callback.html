@@ -10,10 +10,11 @@
   <link rel="stylesheet" href="/pembeli/experience.css">
   <link rel="icon" type="image/png" href="/assets/rakyat-review-logo.png">
   <script type="module" src="/pembeli/auth-callback.mjs"></script>
+<link rel="stylesheet" href="/assets/soft-3d.css">
 </head>
 <body>
   <header class="account-header">
-    <a class="account-brand" href="dashboard.html">
+    <a class="account-brand" href="/dashboard.html">
       <img class="rr-logo" src="/assets/rakyat-review-logo.png" alt="Logo Rakyat Review" width="63" height="42">
       <span>rakyat<span>review</span></span>
     </a>
@@ -36,7 +37,7 @@
       </div>
       <h2 id="callback-success-title" style="font-size:20px;margin-bottom:8px;color:#1e293b;font-weight:700;">Verifikasi Berhasil!</h2>
       <p id="callback-success-desc" style="font-size:14px;color:#64748b;margin-bottom:22px;line-height:1.5;">Akun Anda telah aktif. Mengalihkan ke dashboard...</p>
-      <a id="callback-success-btn" class="btn primary full" href="dashboard.html" style="text-decoration:none;">Buka Dashboard Saya ➔</a>
+      <a id="callback-success-btn" class="btn primary full" href="/dashboard.html" style="text-decoration:none;">Buka Dashboard Saya ➔</a>
     </div>
 
     <!-- Error / Expired Link State -->
@@ -51,8 +52,9 @@
       <h2 id="callback-error-title" style="font-size:19px;margin-bottom:8px;color:#1e293b;font-weight:700;">Tautan Verifikasi Sudah Digunakan</h2>
       <p id="callback-error-desc" style="font-size:14px;color:#64748b;margin-bottom:22px;line-height:1.5;">Tautan ini mungkin sudah diklik sebelumnya atau kedaluwarsa. Jika Anda sudah pernah memverifikasi email, silakan langsung masuk menggunakan password Anda.</p>
       <div style="display:flex;flex-direction:column;gap:10px;">
-        <a id="callback-action-resume" class="btn primary full" href="mulai.html" style="text-decoration:none;">Lanjutkan Aktivasi Kartu ➔</a>
-        <a id="callback-action-login" class="btn full" href="index.html" style="text-decoration:none;">Masuk ke Akun Pembeli</a>
+        <button id="callback-retry" class="btn primary full" type="button" hidden>Coba Lagi</button>
+        <a id="callback-action-resume" class="btn primary full" href="/pembeli/mulai.html" style="text-decoration:none;">Lanjutkan Aktivasi Kartu ➔</a>
+        <a id="callback-action-login" class="btn full" href="/pembeli/index.html" style="text-decoration:none;">Masuk ke Akun Pembeli</a>
       </div>
     </div>
   </main>

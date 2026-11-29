@@ -1,11 +1,11 @@
-import {converter,resolveMaps,directReview} from './maps.mjs';
+import {converter,resolveMaps,directReview,bindMapsInput} from './maps.mjs';
 import {loadDraft,saveDraft,removeDraft,googleLogin} from './drafts.mjs';
 import {mountReviewFallback} from './review-fallback.mjs';
 
 const el = id => document.getElementById(id);
 const searchParams = new URLSearchParams(location.search);
 const rawCode = searchParams.get('card') || searchParams.get('kartu') || searchParams.get('code') || '';
-const code = rawCode.trim().toUpperCase();
+const code = rawCode.trim();
 const initialToken = searchParams.get('token') || searchParams.get('activation_token') || '';
 
 let canonical = null;
@@ -18,6 +18,7 @@ let authTestUI = null;
 let inventoryNotReady = false;
 let restricted = false;
 let realAuth = false;
+let usernameAuth = false;
 let cardAccessClosed = false;
 let localFallback = { update() {} };
 let identityVersion = 0;
@@ -63,7 +64,7 @@ function persist() {
     canonical: canonical || '',
     step: currentStep
   };
-  saveDraft(sessionStorage, code, draftData);
+  try { saveDraft(sessionStorage, code, draftData); } catch {}
   try {
     saveDraft(localStorage, code, draftData);
   } catch {}
@@ -87,6 +88,8 @@ const work = converter({
       if (result.url) tryBtn.href = result.url;
     }
     localFallback.update(result);
+    if (el('retry-conversion')) el('retry-conversion').hidden = result.state !== 'error';
+    persist();
     if (result.state === 'ready' && restoreSummary) {
       restoreSummary = false;
       showSummary().catch(feedback);
@@ -94,11 +97,10 @@ const work = converter({
   }
 });
 
-el('maps').addEventListener('input', () => {
+el('retry-conversion').onclick = () => work.input(el('maps').value,{immediate:true});
+
+bindMapsInput(el('maps'), work, () => {
   restoreSummary = false;
-  canonical = null;
-  work.input(el('maps').value);
-  try { persist(); } catch { feedback(Error('Informasi belum dapat disimpan di browser.')); }
 });
 
 el('business').addEventListener('input', () => {
@@ -116,8 +118,8 @@ function renderSession(state) {
   if (connBox) connBox.hidden = !connected;
   if (unconnBox) unconnBox.hidden = connected;
 
-  if (connected && idEl && account?.email) {
-    idEl.innerHTML = `Email: <strong>${escapeHtml(account.email)}</strong>` + (account.name ? `<br><small style="color:#64748b;">Nama: ${escapeHtml(account.name)}</small>` : '');
+  if (connected && idEl && (account?.username||account?.email)) {
+    idEl.innerHTML = `${account.username?'Username':'Email'}: <strong>${escapeHtml(account.username||account.email)}</strong>` + (account.name ? `<br><small style="color:#64748b;">Nama: ${escapeHtml(account.name)}</small>` : '');
   }
 
   const claimBtn = el('claim-card');
@@ -126,7 +128,8 @@ function renderSession(state) {
     claimBtn.disabled = !claimEligible;
   }
 
-  step(3, connected);
+  // Session refresh must not advance the visible wizard or mark an unclaimed
+  // card complete. Panel navigation and successful claim own the step state.
 }
 
 async function identity() {
@@ -138,7 +141,7 @@ async function identity() {
       cache: 'no-store',
       credentials: 'same-origin'
     });
-    if (r.status === 401) {
+    if (r.status === 401 && !usernameAuth) {
       const refreshed = await fetch('/api/buyer', {
         method: 'POST',
         credentials: 'same-origin',
@@ -161,7 +164,7 @@ async function identity() {
       renderSession('connected');
 
       // Cross-device assistance: If pending activation data exists and fields are empty, prefill
-      if (account.pending_activation) {
+      if (account.pending_activation?.card_code === code) {
         const p = account.pending_activation;
         if (p.business_name && el('business') && !el('business').value.trim()) {
           el('business').value = p.business_name;
@@ -211,7 +214,7 @@ async function executeClaim() {
     };
 
     let response = await fetch('/api/buyer', options);
-    if (response.status === 401) {
+    if (response.status === 401 && !usernameAuth) {
       const refreshed = await fetch('/api/buyer', {
         method: 'POST',
         credentials: 'same-origin',
@@ -244,6 +247,7 @@ async function executeClaim() {
       if (bizEl) bizEl.textContent = el('business').value.trim();
     }
     step(3, true);
+    if(usernameAuth)location.assign('/dashboard');
   } catch (err) {
     feedback(err);
   } finally {
@@ -449,7 +453,7 @@ if (btnReg) {
     const password = el('reg-password')?.value;
     const confirmPw = el('reg-password-confirm')?.value;
     if (!email || !password) {
-      feedback(Error('Lengkapi alamat email dan password Anda.'));
+      feedback(Error(usernameAuth?'Lengkapi username dan password Anda.':'Lengkapi alamat email dan password Anda.'));
       return;
     }
     if (password.length < 8) {
@@ -466,7 +470,7 @@ if (btnReg) {
     try {
       try {
         localStorage.setItem('rr-pending-card', code);
-        localStorage.setItem('rr-pending-email', email);
+        if(!usernameAuth)localStorage.setItem('rr-pending-email', email);
       } catch {}
       const res = await fetch('/api/buyer', {
         method: 'POST',
@@ -474,7 +478,7 @@ if (btnReg) {
         headers: { 'Content-Type': 'application/json', 'X-Buyer-Request': '1' },
         body: JSON.stringify({
           action: 'signup',
-          email,
+          ...(usernameAuth?{username:email}:{email}),
           password,
           card_code: code,
           business_name: el('business')?.value.trim() || '',
@@ -495,7 +499,7 @@ if (btnReg) {
         const msgEl = el('message');
         if (msgEl) {
           msgEl.className = 'message success';
-          msgEl.innerHTML = `<strong>Pendaftaran Berhasil Dikirim!</strong><br>Email verifikasi telah dikirim ke <strong>${escapeHtml(email)}</strong>.<br>Silakan buka inbox email Anda dan klik tautan verifikasi. Setelah diklik, sistem akan otomatis menghubungkan kartu Anda.<br><span style="display:inline-block;margin-top:8px;font-size:13px;color:#1e3a8a;">Sudah klik link verifikasi di email? Silakan masuk melalui tab <strong>Sudah Punya Akun</strong> di atas untuk menyelesaikan aktivasi kartu.</span>`;
+          msgEl.innerHTML = `<strong>Pendaftaran Berhasil Dikirim!</strong><br>Email verifikasi telah dikirim ke <strong>${escapeHtml(email)}</strong>.<br>Silakan buka inbox email Anda dan klik tautan verifikasi. Setelah diklik, sistem akan otomatis menghubungkan kartu Anda.`;
         }
       }
     } catch (err) {
@@ -515,7 +519,7 @@ if (btnLogin) {
     const email = el('login-email')?.value.trim();
     const password = el('login-password')?.value;
     if (!email || !password) {
-      feedback(Error('Lengkapi alamat email dan password Anda.'));
+      feedback(Error(usernameAuth?'Lengkapi username dan password Anda.':'Lengkapi alamat email dan password Anda.'));
       return;
     }
     btnLogin.disabled = true;
@@ -526,7 +530,7 @@ if (btnLogin) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Buyer-Request': '1' },
-        body: JSON.stringify({ action: 'signin', email, password })
+        body: JSON.stringify({ action: 'signin', ...(usernameAuth?{username:email}:{email}), password })
       });
       const data = await res.json();
       if (!res.ok) throw Error(data.error || 'Email atau password tidak sesuai.');
@@ -665,16 +669,17 @@ async function checkCardStatus() {
         if (draft.canonical && directReview(draft.canonical)) {
           canonical = draft.canonical;
         }
-        if (draft.maps && el('maps')) {
-          el('maps').value = draft.maps;
-          work.input(draft.maps);
-        }
         if (draft.step === 2) {
           el('step-1-panel').hidden = true;
           el('draft-form').hidden = false;
           step(2);
         } else if (draft.step === 3 && draft.name && draft.maps) {
           restoreSummary = true;
+        }
+        if (draft.maps && el('maps')) {
+          // A saved canonical result needs no second resolver request.
+          el('maps').value = directReview(draft.canonical) || draft.maps;
+          work.input(el('maps').value);
         }
       }
 
@@ -712,5 +717,13 @@ async function checkCardStatus() {
   }
 }
 
-// Run immediately on page load
-checkCardStatus();
+// Resolve the server-selected auth mode before exposing account submission.
+async function initializeWizard(){
+ try{
+  const r=await fetch('/api/buyer?action=mode',{cache:'no-store'});if(!r.ok)throw Error('Konfigurasi akun belum tersedia. Coba muat ulang.');
+  const mode=await r.json();usernameAuth=mode.auth_method==='username';
+  if(usernameAuth){const {usernameInputs}=await import('./username-ui.mjs');usernameInputs();}
+  await checkCardStatus();
+ }catch(e){feedback(e);}
+}
+initializeWizard();
