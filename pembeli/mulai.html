@@ -11,6 +11,8 @@
   <script type="module" src="/pembeli/wizard.mjs"></script>
   <link rel="icon" type="image/png" href="/assets/rakyat-review-logo.png">
 <link rel="stylesheet" href="/assets/soft-3d.css">
+  <link rel="stylesheet" href="/pembeli/activation-tutorial.css">
+  <script type="module" src="/pembeli/activation-tutorial.mjs"></script>
 </head>
 <body>
   <header class="account-header">
@@ -43,6 +45,13 @@
         <small id="step-state-3">Belum dimulai</small>
       </li>
     </ol>
+
+    <div class="activation-tutorial-action">
+      <button id="activation-tutorial-open" class="btn danger" type="button" aria-haspopup="dialog" aria-controls="activation-tutorial-dialog">
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path fill="#fff" d="M23 7s-.2-1.7-.9-2.4c-.9-.9-1.9-.9-2.4-1C16.3 3.3 12 3.3 12 3.3s-4.3 0-7.7.3c-.5.1-1.5.1-2.4 1C1.2 5.3 1 7 1 7S.7 9 .7 11v2c0 2 .3 4 .3 4s.2 1.7.9 2.4c.9.9 2.1.9 2.7 1 2 .2 7.4.3 7.4.3s4.3 0 7.7-.3c.5-.1 1.5-.1 2.4-1 .7-.7.9-2.4.9-2.4s.3-2 .3-4v-2c0-2-.3-4-.3-4Z"/><path fill="#ea4335" d="m9.7 8 6.3 4-6.3 4Z"/></svg>
+        Tonton Tutorial Aktivasi
+      </button>
+    </div>
 
     <section class="auth-box">
       <!-- Tahap 1: Deteksi Kartu Otomatis (Tanpa Kode Aktivasi 6 Digit) -->
@@ -310,5 +319,13 @@
       <p id="message" class="message" role="status"></p>
     </section>
   </main>
+  <dialog id="activation-tutorial-dialog" aria-labelledby="activation-tutorial-title">
+    <div class="activation-tutorial-header">
+      <h2 id="activation-tutorial-title">Tutorial Aktivasi</h2>
+      <button id="activation-tutorial-close" class="btn" type="button" autofocus aria-label="Tutup tutorial aktivasi">Tutup <span aria-hidden="true">×</span></button>
+    </div>
+    <div id="activation-tutorial-player"></div>
+    <p class="activation-tutorial-fallback">Video tidak dapat diputar? <a href="https://youtube.com/shorts/aDjxb5747NE" target="_blank" rel="noopener noreferrer">Buka di YouTube</a></p>
+  </dialog>
 </body>
 </html>
